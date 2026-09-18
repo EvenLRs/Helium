@@ -59,6 +59,8 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
     private final ModuleApp.FrameworkListener frameworkListener = this::onFrameworkChanged;
 
     private HiddenSet hiddenSet = new HiddenSet();
+    /** true 表示 hiddenSet 来自框架（真相源）；false 表示仅为本地镜像 / 未知。 */
+    private boolean configSynced;
     private boolean configDegraded;
 
     private List<LaunchableApp> allApps = Collections.emptyList();
@@ -171,6 +173,7 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
         configStore = new ConfigStore(this, moduleApp.service());
         ConfigStore.Snapshot snapshot = configStore.load();
         hiddenSet = snapshot.hidden;
+        configSynced = snapshot.synced;
         configDegraded = snapshot.degraded;
         adapter.setHiddenSet(hiddenSet);
         updateCounts();
@@ -195,8 +198,18 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
 
         final String selfPackage = getPackageName();
         executor.execute(() -> {
-            final List<LaunchableApp> apps = AppEnumerator.enumerate(this, selfPackage);
-            final Set<String> protectedSet = AppEnumerator.protectedPackages(this, selfPackage);
+            List<LaunchableApp> loadedApps;
+            Set<String> loadedProtected;
+            try {
+                loadedApps = AppEnumerator.enumerate(this, selfPackage);
+                loadedProtected = AppEnumerator.protectedPackages(this, selfPackage);
+            } catch (Throwable failure) {
+                // 枚举整体失败也要复位 loading 并给出空列表，避免界面永久"加载中"。
+                loadedApps = Collections.emptyList();
+                loadedProtected = Collections.emptySet();
+            }
+            final List<LaunchableApp> apps = loadedApps;
+            final Set<String> protectedSet = loadedProtected;
             final Map<String, Drawable> icons = new HashMap<>();
             PackageManager packageManager = getPackageManager();
             for (LaunchableApp app : apps) {
@@ -207,6 +220,10 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
                 }
             }
             mainHandler.post(() -> {
+                if (isDestroyed() || isFinishing()) {
+                    // 页面已销毁：不得回写视图，保持状态一致即可。
+                    return;
+                }
                 allApps = apps;
                 protectedPackages = protectedSet;
                 adapter.setIcons(icons);
@@ -214,6 +231,7 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
                 adapter.setHiddenSet(hiddenSet);
                 listLoaded = true;
                 loading = false;
+                updateCounts();
                 applyFilter();
             });
         });
@@ -301,22 +319,27 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
             next.remove(app.packageName);
         }
 
-        String error = configStore.save(next);
-        if (error == null) {
-            hiddenSet = next;
-            configDegraded = false;
-        }
-        final String failure = error;
+        final ConfigStore.SaveResult result = configStore.save(next);
         mainHandler.post(() -> {
-            // 无论成功与否都重新绑定：失败时这就是开关的"还原"。
+            if (result.isApplied()) {
+                hiddenSet = next;
+                configSynced = true;
+                configDegraded = false;
+            } else {
+                // 失败：以框架侧权威状态重新同步（含补偿后的恢复值），
+                // 不保留"界面以为已改"的集合；读取失败时也会显示镜像 + 未知状态。
+                reloadConfig();
+            }
             adapter.setHiddenSet(hiddenSet);
-            if (failure == null) {
+            if (result.isApplied()) {
                 updateCounts();
                 applyFilter();
                 refreshStatus();
                 toast(getString(R.string.toast_saved));
             } else {
-                toast(failure);
+                toast(result.message);
+                updateCounts();
+                applyFilter();
                 refreshStatus();
             }
         });
@@ -367,19 +390,27 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
     }
 
     private void restoreAll() {
-        String error = configStore.save(new HiddenSet());
-        if (error != null) {
-            toast(error);
-            refreshStatus();
-            return;
-        }
-        hiddenSet = new HiddenSet();
-        configDegraded = false;
-        adapter.setHiddenSet(hiddenSet);
-        updateCounts();
-        applyFilter();
-        refreshStatus();
-        toast(getString(R.string.toast_restored));
+        final ConfigStore.SaveResult result = configStore.save(new HiddenSet());
+        mainHandler.post(() -> {
+            if (result.isApplied()) {
+                hiddenSet = new HiddenSet();
+                configSynced = true;
+                configDegraded = false;
+                adapter.setHiddenSet(hiddenSet);
+                updateCounts();
+                applyFilter();
+                refreshStatus();
+                toast(getString(R.string.toast_restored));
+            } else {
+                // 失败：以框架权威状态重新同步，不得伪装"已全部恢复"。
+                reloadConfig();
+                adapter.setHiddenSet(hiddenSet);
+                toast(result.message);
+                updateCounts();
+                applyFilter();
+                refreshStatus();
+            }
+        });
     }
 
     private void showSupportScope() {
@@ -437,10 +468,13 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
             valueScope.setText(R.string.value_unknown);
         }
 
-        // 隐藏设置：模块"保存了什么"
+        // 隐藏设置：模块"保存了什么"（synced=来自框架真相源；否则只是本地镜像）
         if (!connected) {
             setDot(dotConfig, R.color.state_warn);
             valueConfig.setText(R.string.config_local_only);
+        } else if (!configSynced) {
+            setDot(dotConfig, R.color.state_error);
+            valueConfig.setText(R.string.config_read_failed);
         } else if (configDegraded) {
             setDot(dotConfig, R.color.state_error);
             valueConfig.setText(R.string.config_error);

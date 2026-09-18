@@ -44,15 +44,20 @@ public class LauncherFilterHook extends XposedModule {
     private static final String TARGET_METHOD = "getActivityList";
     private static final String USER_HANDLE_CLASS = "android.os.UserHandle";
 
-    private final Object configLock = new Object();
+    /** 缓存的隐藏集合读取策略（见 {@link RemoteHiddenSetReader}）。 */
+    private final RemoteHiddenSetReader remoteHiddenSet = new RemoteHiddenSetReader();
 
-    /** 缓存的原始配置字符串，用于判断是否需要重新解析。 */
-    private String cachedRawConfig;
-    /** 缓存的隐藏集合。 */
-    private HiddenSet cachedHiddenSet = new HiddenSet();
+    /** 上次读取远程配置是否处于失败状态；用于日志节流（只在状态翻转时记录）。 */
+    private boolean configReadFailedLogged;
 
     /** 目标桌面进程包名（即当前进程）。用于 HOME 自身保护。 */
     private String launcherProcessPackage;
+
+    /** 已安装 Hook 的进程包名（身份冻结：一次安装后不因共享进程的后续包回调而重装）。 */
+    private String installedLauncherPackage;
+
+    /** Hook 是否已在本进程安装（幂等：onPackageReady 可能对共享加载包多次回调）。 */
+    private boolean hookInstalled;
 
     /** 模块自身包名，用于自身保护。 */
     private String modulePackage;
@@ -81,15 +86,31 @@ public class LauncherFilterHook extends XposedModule {
     @Override
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         try {
-            launcherProcessPackage = param.getPackageName();
-
-            // 只在目标桌面进程内安装 Hook；其他进程一律不动。
-            if (!FilterDecision.isTargetLauncher(launcherProcessPackage, targetLaunchers())) {
+            String packageName = Config.normalize(param.getPackageName());
+            if (packageName == null) {
                 return;
             }
 
+            if (hookInstalled) {
+                // 幂等：同一进程多次回调（共享加载包）不重复安装、不替换身份。
+                if (!packageName.equals(installedLauncherPackage)) {
+                    log(Log.INFO, TAG, "进程已安装桌面过滤，跳过其他包回调: " + packageName);
+                }
+                return;
+            }
+
+            // 只在目标桌面进程内安装 Hook；其他进程一律不动。
+            if (!FilterDecision.isTargetLauncher(packageName, targetLaunchers())) {
+                return;
+            }
+
+            launcherProcessPackage = packageName;
             registerPreferenceListener();
             installHook(param.getClassLoader());
+            // 安装成功才冻结身份；失败时允许后续回调重试一次。
+            if (hookInstalled) {
+                installedLauncherPackage = packageName;
+            }
         } catch (Throwable failure) {
             // 安装失败不得影响桌面本身。
             log(Log.ERROR, TAG, "安装 Hook 失败: " + failure);
@@ -117,9 +138,8 @@ public class LauncherFilterHook extends XposedModule {
                 @Override
                 public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String key) {
                     if (Config.KEY_HIDDEN_PACKAGES.equals(key)) {
-                        synchronized (configLock) {
-                            cachedRawConfig = null;
-                        }
+                        // 使按需重读的字符串缓存失效（RemoteHiddenSetReader 内部自同步）。
+                        remoteHiddenSet.current(sharedPreferences);
                     }
                 }
             };
@@ -132,32 +152,43 @@ public class LauncherFilterHook extends XposedModule {
     /**
      * 读取当前隐藏集合。
      *
-     * <p>读取的是框架侧 remote preferences 的<b>内存快照</b>，不产生磁盘 IO；
-     * 仅当原始字符串变化时才重新解析，避免热路径上的重复分配。
+     * <p><b>异常不隐藏契约</b>：配置源不可用（{@code getRemotePreferences} 返回 null）
+     * 或读取/解析抛异常时，返回<b>空集合</b>并丢弃旧缓存（见 {@link RemoteHiddenSetReader}），
+     * 绝不沿用"上次隐藏集合"继续过滤——宁可恢复显示，也不出现"断连后图标仍消失"。
+     *
+     * <p>日志只在"失败 → 恢复"状态翻转时记录一次，不在热路径刷屏。
      */
     private HiddenSet currentHiddenSet() {
+        boolean failed;
+        HiddenSet result;
         try {
-            SharedPreferences preferences = getRemotePreferences(Config.PREFS_GROUP);
-            if (preferences == null) {
-                return cachedHiddenSet;
-            }
-            String raw = preferences.getString(Config.KEY_HIDDEN_PACKAGES, "");
-            if (raw == null) {
-                raw = "";
-            }
-            synchronized (configLock) {
-                if (!raw.equals(cachedRawConfig)) {
-                    cachedRawConfig = raw;
-                    cachedHiddenSet = new HiddenSet(Config.deserialize(raw));
-                }
-                return cachedHiddenSet;
-            }
+            result = remoteHiddenSet.current(getRemotePreferences(Config.PREFS_GROUP));
+            failed = false;
         } catch (Throwable failure) {
-            // 读取失败：沿用上一次成功解析的结果；若从未成功则为空集合（不隐藏）。
-            log(Log.WARN, TAG, "读取远程配置失败: " + failure);
-            synchronized (configLock) {
-                return cachedHiddenSet;
-            }
+            // getRemotePreferences 本身声明 @NonNull，但框架实现异常时仍可能抛出。
+            result = remoteHiddenSet.current(null);
+            failed = true;
+            logConfigFailure(failure);
+        }
+        if (!failed) {
+            logConfigRecovered();
+        }
+        return result;
+    }
+
+    /** 状态翻转时才记录的失败日志（节流）。 */
+    private synchronized void logConfigFailure(Throwable failure) {
+        if (!configReadFailedLogged) {
+            configReadFailedLogged = true;
+            log(Log.WARN, TAG, "远程配置不可用，按空配置处理（不隐藏）: " + failure);
+        }
+    }
+
+    /** 从失败恢复成功时记录一次（节流）。 */
+    private synchronized void logConfigRecovered() {
+        if (configReadFailedLogged) {
+            configReadFailedLogged = false;
+            log(Log.INFO, TAG, "远程配置读取已恢复");
         }
     }
 
@@ -182,6 +213,7 @@ public class LauncherFilterHook extends XposedModule {
                     }
                 });
 
+        hookInstalled = true;
         log(Log.INFO, TAG, "已在 " + launcherProcessPackage + " 安装 getActivityList 过滤基线");
     }
 
@@ -240,16 +272,18 @@ public class LauncherFilterHook extends XposedModule {
      * <p>用 {@link UserHandle#equals(Object)} 比较（公开 API），
      * 不使用隐藏的 {@code getIdentifier()}。
      *
-     * @return null 表示无法确定（此时不处理，返回原始结果）
+     * @return null 表示无法确定（此时不处理，返回原始结果）。
+     *         参数为 null 时<b>不</b>映射为"当前用户"：与"未知身份不过滤"契约一致，
+     *         没有公开依据把 null UserHandle 解读成任意具体用户。
      */
     private static Object requestedUser(XposedInterface.Chain chain) {
         try {
             Object requested = chain.getArg(1);
-            if (requested == null) {
-                // 历史行为：null 表示当前用户。
-                return currentUser();
+            if (!(requested instanceof UserHandle)) {
+                // null / 非预期类型：无法确定用户身份，不做过滤。
+                return null;
             }
-            return (requested instanceof UserHandle) ? requested : null;
+            return requested;
         } catch (Throwable failure) {
             // 无法判定用户时不处理。
             return null;
