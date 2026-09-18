@@ -25,6 +25,7 @@
     <string name="config_synced">已保存到框架（%1$d 项）</string>
     <string name="config_local_only">未保存：框架未连接</string>
     <string name="config_read_failed">框架读取失败：显示本地镜像，桌面状态未知</string>
+    <string name="config_unconfirmed">上次保存结果未确认：显示最后确认的设置，桌面状态未知。请重新勾选保存或全部恢复以确认</string>
     <string name="config_error">同步异常：本地视图可能已过期</string>
     <string name="config_empty">尚未保存任何隐藏设置</string>
 

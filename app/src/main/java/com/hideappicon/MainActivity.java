@@ -59,9 +59,11 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
     private final ModuleApp.FrameworkListener frameworkListener = this::onFrameworkChanged;
 
     private HiddenSet hiddenSet = new HiddenSet();
-    /** true 表示 hiddenSet 来自框架（真相源）；false 表示仅为本地镜像 / 未知。 */
+    /** true 表示 hiddenSet 来自框架读取且状态已确认；false 表示仅为本地镜像 / 未知。 */
     private boolean configSynced;
     private boolean configDegraded;
+    /** true 表示上次保存结果未确认（框架侧状态未知），需重新提交意图以确认。 */
+    private boolean configUnconfirmed;
 
     private List<LaunchableApp> allApps = Collections.emptyList();
     private Set<String> protectedPackages = Collections.emptySet();
@@ -175,6 +177,7 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
         hiddenSet = snapshot.hidden;
         configSynced = snapshot.synced;
         configDegraded = snapshot.degraded;
+        configUnconfirmed = snapshot.unconfirmed;
         adapter.setHiddenSet(hiddenSet);
         updateCounts();
         refreshStatus();
@@ -325,9 +328,10 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
                 hiddenSet = next;
                 configSynced = true;
                 configDegraded = false;
+                configUnconfirmed = false;
             } else {
-                // 失败：以框架侧权威状态重新同步（含补偿后的恢复值），
-                // 不保留"界面以为已改"的集合；读取失败时也会显示镜像 + 未知状态。
+                // 失败：以框架侧状态重新同步。未确认状态下 load 只返回最后确认值，
+                // 并保持"未确认"标记（缓存读取不能解除未知）。
                 reloadConfig();
             }
             adapter.setHiddenSet(hiddenSet);
@@ -396,13 +400,15 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
                 hiddenSet = new HiddenSet();
                 configSynced = true;
                 configDegraded = false;
+                configUnconfirmed = false;
                 adapter.setHiddenSet(hiddenSet);
                 updateCounts();
                 applyFilter();
                 refreshStatus();
                 toast(getString(R.string.toast_restored));
             } else {
-                // 失败：以框架权威状态重新同步，不得伪装"已全部恢复"。
+                // 失败：以框架侧状态重新同步，不得伪装"已全部恢复"。
+                // 未确认状态下 load 保持"未确认"标记与最后确认值。
                 reloadConfig();
                 adapter.setHiddenSet(hiddenSet);
                 toast(result.message);
@@ -468,10 +474,13 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
             valueScope.setText(R.string.value_unknown);
         }
 
-        // 隐藏设置：模块"保存了什么"（synced=来自框架真相源；否则只是本地镜像）
+        // 隐藏设置：模块"保存了什么"（synced=框架读取且已确认；否则只是本地镜像）
         if (!connected) {
             setDot(dotConfig, R.color.state_warn);
             valueConfig.setText(R.string.config_local_only);
+        } else if (configUnconfirmed) {
+            setDot(dotConfig, R.color.state_error);
+            valueConfig.setText(R.string.config_unconfirmed);
         } else if (!configSynced) {
             setDot(dotConfig, R.color.state_error);
             valueConfig.setText(R.string.config_read_failed);
