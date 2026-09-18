@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#FFF5F6F8</color>
+    <color name="surface">#FFFFFFFF</color>
+    <color name="surface_alt">#FFEFF1F4</color>
+    <color name="primary">#FF2F6FED</color>
+    <color name="on_surface">#FF1B1F24</color>
+    <color name="on_surface_variant">#FF5B6470</color>
+    <color name="outline">#FFE1E4E9</color>
+    <color name="state_ok">#FF1B9E5A</color>
+    <color name="state_warn">#FFC77700</color>
+    <color name="state_error">#FFC0392B</color>
+    <color name="state_idle">#FF9AA4B2</color>
+</resources>

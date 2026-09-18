@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <string name="app_name">隐藏应用图标</string>
+    <string name="app_description">在桌面隐藏选定应用的图标，并可从本模块内启动这些应用。</string>
+
+    <string name="header_subtitle">选择要隐藏的应用；隐藏后可从本模块内打开它们。</string>
+
+    <string name="section_status">状态</string>
+
+    <string name="status_framework_label">框架服务</string>
+    <string name="status_scope_label">作用域</string>
+    <string name="status_config_label">配置同步</string>
+    <string name="status_inject_label">注入状态</string>
+
+    <string name="value_disconnected">未连接</string>
+    <string name="value_unknown">未知</string>
+
+    <string name="framework_detail">%1$s · API %2$d</string>
+
+    <string name="scope_granted">已授权 %1$s</string>
+    <string name="scope_missing">未包含 %1$s（模块不会生效）</string>
+    <string name="scope_unreadable">无法读取</string>
+
+    <string name="config_synced">已写入框架</string>
+    <string name="config_local_only">仅本地镜像（未同步）</string>
+    <string name="config_error">同步异常（本地视图可能已过期）</string>
+    <string name="config_empty">空配置</string>
+
+    <string name="inject_reported">框架上报：%1$s</string>
+    <string name="inject_none">框架未上报已注入的桌面进程</string>
+
+    <string name="status_verified_note">桌面端是否真正生效属未验证项：模块收不到桌面进程的 Hook 回调，无法自证“已生效”。</string>
+
+    <string name="search_hint">搜索应用名或包名</string>
+
+    <string name="action_refresh">刷新</string>
+    <string name="action_restore_all">全部恢复</string>
+
+    <string name="count_hidden">已隐藏 %1$d 个应用</string>
+    <string name="count_none">尚未隐藏任何应用</string>
+
+    <string name="empty_list">没有找到带启动入口的应用</string>
+    <string name="empty_search">没有匹配的应用</string>
+    <string name="list_loading">正在读取应用列表…</string>
+
+    <string name="dialog_restore_title">全部恢复</string>
+    <string name="dialog_restore_message">将清除全部隐藏记录，已隐藏的桌面图标会重新出现（需要桌面重新读取列表后才会刷新）。</string>
+    <string name="dialog_confirm">确定</string>
+    <string name="dialog_cancel">取消</string>
+
+    <string name="toast_no_entry">该应用没有可用的启动入口，无法在本模块内打开</string>
+    <string name="toast_launch_failed">启动失败：%1$s</string>
+    <string name="toast_saved">已保存</string>
+    <string name="toast_nothing_to_restore">当前没有隐藏记录</string>
+    <string name="toast_self_protected">本模块与当前桌面入口不可隐藏</string>
+
+    <string name="footer_note">支持范围：只拦截目标桌面进程（com.miui.home）通过公共 API LauncherApps.getActivityList 枚举桌面图标的结果。不修改任何应用的启用状态、不注入目标应用、不清除桌面数据。桌面可能缓存已有图标或走其他路径（工作台缓存、抽屉、搜索、快捷方式），这些不在拦截范围内；必要时重启桌面（本模块不会自动杀桌面进程）。完整 HyperOS 真机行为尚未验证。</string>
+
+</resources>

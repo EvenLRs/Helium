@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.hideappicon'
+    compileSdk 37
+
+    defaultConfig {
+        applicationId 'com.hideappicon'
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            // 与既有项目保持一致：release 使用 debug 签名，便于本地安装验证。
+            // 注意：这不是正式发布签名。
+            signingConfig signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    // Hook 侧：由框架在运行时提供，故为 compileOnly。
+    compileOnly 'io.github.libxposed:api:102.0.0'
+    // 模块设置 App 侧：连接框架服务所需。
+    implementation 'io.github.libxposed:service:102.0.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

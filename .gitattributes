@@ -1,0 +1,5 @@
+# 统一换行：文本文件用 LF，Gradle 生成的 Windows 脚本保留 CRLF。
+* text=auto eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.apk binary

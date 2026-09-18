@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 2x2 图标网格：三个实心 + 一个空心，表示“其中一个被隐藏”。 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40,40h12v12h-12z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M56,40h12v12h-12z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40,56h12v12h-12z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.5"
+        android:pathData="M56,56h12v12h-12z" />
+</vector>
