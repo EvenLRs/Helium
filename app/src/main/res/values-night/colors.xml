@@ -4,6 +4,7 @@
     <color name="surface">#FF171B21</color>
     <color name="surface_alt">#FF1E242C</color>
     <color name="primary">#FF7AA2FF</color>
+    <color name="chip_on">#FF1B2740</color>
     <color name="on_surface">#FFE6E9EE</color>
     <color name="on_surface_variant">#FF9AA4B2</color>
     <color name="outline">#FF262C34</color>

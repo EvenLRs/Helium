@@ -8,26 +8,44 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingStart="20dp"
-        android:paddingTop="24dp"
-        android:paddingEnd="20dp"
-        android:paddingBottom="12dp">
+        android:paddingTop="20dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="8dp">
 
-        <TextView
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/app_name"
+                android:textColor="@color/on_surface"
+                android:textSize="24sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/header_subtitle"
+                android:textColor="@color/on_surface_variant"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/refreshButton"
+            style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/app_name"
-            android:textColor="@color/on_surface"
-            android:textSize="24sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="@string/header_subtitle"
-            android:textColor="@color/on_surface_variant"
+            android:layout_height="48dp"
+            android:minWidth="48dp"
+            android:text="@string/action_refresh"
+            android:textColor="@color/primary"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -44,11 +62,11 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:letterSpacing="0.08"
             android:text="@string/section_status"
             android:textAllCaps="true"
             android:textColor="@color/on_surface_variant"
-            android:textSize="11sp"
-            android:letterSpacing="0.08" />
+            android:textSize="11sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -65,7 +83,7 @@
                 android:backgroundTint="@color/state_idle" />
 
             <TextView
-                android:layout_width="88dp"
+                android:layout_width="80dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:text="@string/status_framework_label"
@@ -97,7 +115,7 @@
                 android:backgroundTint="@color/state_idle" />
 
             <TextView
-                android:layout_width="88dp"
+                android:layout_width="80dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:text="@string/status_scope_label"
@@ -129,7 +147,7 @@
                 android:backgroundTint="@color/state_idle" />
 
             <TextView
-                android:layout_width="88dp"
+                android:layout_width="80dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:text="@string/status_config_label"
@@ -161,7 +179,7 @@
                 android:backgroundTint="@color/state_idle" />
 
             <TextView
-                android:layout_width="88dp"
+                android:layout_width="80dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:text="@string/status_inject_label"
@@ -183,7 +201,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="@string/status_verified_note"
+            android:text="@string/inject_verified_note"
             android:textColor="@color/on_surface_variant"
             android:textSize="11sp" />
     </LinearLayout>
@@ -197,6 +215,7 @@
         android:layout_marginEnd="16dp"
         android:background="@drawable/bg_field"
         android:gravity="center_vertical"
+        android:minHeight="48dp"
         android:orientation="horizontal"
         android:paddingStart="14dp"
         android:paddingEnd="14dp">
@@ -204,7 +223,7 @@
         <EditText
             android:id="@+id/searchInput"
             android:layout_width="0dp"
-            android:layout_height="48dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
             android:background="@null"
             android:hint="@string/search_hint"
@@ -212,86 +231,153 @@
             android:importantForAutofill="no"
             android:inputType="text"
             android:maxLines="1"
+            android:minHeight="48dp"
             android:textColor="@color/on_surface"
             android:textColorHint="@color/on_surface_variant"
             android:textSize="14sp" />
     </LinearLayout>
 
-    <!-- 操作行 -->
+    <!-- 筛选 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="20dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="2dp">
+        android:paddingStart="16dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="16dp">
+
+        <TextView
+            android:id="@+id/chipAll"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_chip_on"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/filter_all"
+            android:textColor="@color/primary"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/chipHidden"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_chip"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/filter_hidden"
+            android:textColor="@color/on_surface_variant"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/countText"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:gravity="end"
             android:text="@string/count_none"
             android:textColor="@color/on_surface_variant"
             android:textSize="12sp" />
+    </LinearLayout>
 
-        <Button
-            android:id="@+id/refreshButton"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <ListView
+            android:id="@+id/appList"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:paddingStart="12dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="4dp"
+            android:scrollbarStyle="outsideOverlay" />
+
+        <TextView
+            android:id="@+id/emptyText"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:padding="24dp"
+            android:text="@string/list_loading"
+            android:textColor="@color/on_surface_variant"
+            android:textSize="13sp"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- 恢复：独立区域，并显示受影响数量 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/bg_card"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="10dp">
+
+        <TextView
+            android:id="@+id/restoreCountText"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:minWidth="0dp"
-            android:text="@string/action_refresh"
-            android:textColor="@color/primary"
-            android:textSize="13sp" />
+            android:layout_weight="1"
+            android:text="@string/count_none"
+            android:textColor="@color/on_surface"
+            android:textSize="14sp" />
 
         <Button
             android:id="@+id/restoreAllButton"
             style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="0dp"
+            android:layout_height="48dp"
+            android:minWidth="48dp"
             android:text="@string/action_restore_all"
             android:textColor="@color/primary"
             android:textSize="13sp" />
     </LinearLayout>
 
-    <ListView
-        android:id="@+id/appList"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:divider="@null"
-        android:dividerHeight="0dp"
-        android:paddingStart="12dp"
-        android:paddingTop="4dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="8dp"
-        android:scrollbarStyle="outsideOverlay" />
-
-    <TextView
-        android:id="@+id/emptyText"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="center"
-        android:padding="24dp"
-        android:text="@string/list_loading"
-        android:textColor="@color/on_surface_variant"
-        android:textSize="13sp"
-        android:visibility="gone" />
-
-    <TextView
+    <!-- 支持范围入口 -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingStart="20dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="20dp"
-        android:paddingBottom="16dp"
-        android:text="@string/footer_note"
-        android:textColor="@color/on_surface_variant"
-        android:textSize="11sp" />
+        android:paddingEnd="12dp"
+        android:paddingBottom="10dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/action_support_scope"
+            android:textColor="@color/on_surface_variant"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/supportScopeButton"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:minWidth="48dp"
+            android:text="@string/action_view"
+            android:textColor="@color/primary"
+            android:textSize="13sp" />
+    </LinearLayout>
 
 </LinearLayout>

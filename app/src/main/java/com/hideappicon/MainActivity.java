@@ -36,13 +36,15 @@ import io.github.libxposed.service.XposedService;
 /**
  * 模块设置界面。
  *
- * <p>能力：中文列表搜索、勾选隐藏 / 取消隐藏、在本模块内打开应用、全部恢复、框架与配置状态。
+ * <p>能力：中文搜索、全部/已隐藏筛选、勾选隐藏与取消隐藏、在本模块内打开应用、
+ * 独立区域的全部恢复（显示受影响数量）、框架与配置状态。
  *
  * <p><b>诚实性约束</b>：
  * <ul>
  *   <li>框架未连接时，写入一律失败并回滚，界面不会声称"已隐藏"或"已恢复"；</li>
- *   <li>本地镜像与"已同步到框架"分开呈现；</li>
- *   <li>模块收不到桌面进程的 Hook 回调，因此<b>不</b>显示"已生效"，只显示框架上报的注入状态。</li>
+ *   <li>"隐藏设置"（模块保存了什么）与"桌面生效"（框架上报的注入状态）严格分开呈现；</li>
+ *   <li>模块收不到桌面进程的 Hook 回调，因此<b>不</b>显示"已生效"；</li>
+ *   <li>框架断开时"打开应用"能力保留（它不依赖框架）。</li>
  * </ul>
  */
 public class MainActivity extends Activity implements AppListAdapter.Callbacks {
@@ -65,8 +67,11 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
     private AppListAdapter adapter;
     private ListView appList;
     private EditText searchInput;
-    private TextView countText;
     private TextView emptyText;
+    private TextView countText;
+    private TextView restoreCountText;
+    private TextView chipAll;
+    private TextView chipHidden;
 
     private TextView valueFramework;
     private TextView valueScope;
@@ -77,6 +82,8 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
     private View dotConfig;
     private View dotInject;
 
+    /** 筛选模式：false = 全部，true = 只看已隐藏。 */
+    private boolean showHiddenOnly;
     private boolean listLoaded;
     private boolean loading;
 
@@ -90,8 +97,11 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
 
         appList = findViewById(R.id.appList);
         searchInput = findViewById(R.id.searchInput);
-        countText = findViewById(R.id.countText);
         emptyText = findViewById(R.id.emptyText);
+        countText = findViewById(R.id.countText);
+        restoreCountText = findViewById(R.id.restoreCountText);
+        chipAll = findViewById(R.id.chipAll);
+        chipHidden = findViewById(R.id.chipHidden);
         valueFramework = findViewById(R.id.valueFramework);
         valueScope = findViewById(R.id.valueScope);
         valueConfig = findViewById(R.id.valueConfig);
@@ -121,11 +131,17 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
             }
         });
 
+        chipAll.setOnClickListener(view -> setFilter(false));
+        chipHidden.setOnClickListener(view -> setFilter(true));
+
         Button refreshButton = findViewById(R.id.refreshButton);
         refreshButton.setOnClickListener(view -> loadApps());
 
         Button restoreAllButton = findViewById(R.id.restoreAllButton);
         restoreAllButton.setOnClickListener(view -> confirmRestoreAll());
+
+        Button supportScopeButton = findViewById(R.id.supportScopeButton);
+        supportScopeButton.setOnClickListener(view -> showSupportScope());
 
         reloadConfig();
         loadApps();
@@ -157,7 +173,7 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
         hiddenSet = snapshot.hidden;
         configDegraded = snapshot.degraded;
         adapter.setHiddenSet(hiddenSet);
-        updateCount();
+        updateCounts();
         refreshStatus();
     }
 
@@ -203,10 +219,29 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
         });
     }
 
+    private void setFilter(boolean hiddenOnly) {
+        if (showHiddenOnly == hiddenOnly) {
+            return;
+        }
+        showHiddenOnly = hiddenOnly;
+        updateChips();
+        applyFilter();
+    }
+
+    private void updateChips() {
+        chipAll.setBackgroundResource(showHiddenOnly ? R.drawable.bg_chip : R.drawable.bg_chip_on);
+        chipAll.setTextColor(getColor(showHiddenOnly ? R.color.on_surface_variant : R.color.primary));
+        chipHidden.setBackgroundResource(showHiddenOnly ? R.drawable.bg_chip_on : R.drawable.bg_chip);
+        chipHidden.setTextColor(getColor(showHiddenOnly ? R.color.primary : R.color.on_surface_variant));
+    }
+
     private void applyFilter() {
         String query = searchInput.getText().toString().trim().toLowerCase(Locale.ROOT);
         List<LaunchableApp> shown = new ArrayList<>();
         for (LaunchableApp app : allApps) {
+            if (showHiddenOnly && !hiddenSet.contains(app.packageName)) {
+                continue;
+            }
             if (query.isEmpty() || app.searchKey().contains(query)) {
                 shown.add(app);
             }
@@ -226,18 +261,25 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
             appList.setVisibility(View.GONE);
             emptyText.setVisibility(View.VISIBLE);
             String query = searchInput.getText().toString().trim();
-            emptyText.setText(query.isEmpty() ? R.string.empty_list : R.string.empty_search);
+            if (!query.isEmpty()) {
+                emptyText.setText(R.string.empty_search);
+            } else if (showHiddenOnly) {
+                emptyText.setText(R.string.empty_hidden_filter);
+            } else {
+                emptyText.setText(R.string.empty_list);
+            }
         } else {
             appList.setVisibility(View.VISIBLE);
             emptyText.setVisibility(View.GONE);
         }
     }
 
-    private void updateCount() {
-        int count = hiddenSet.size();
-        countText.setText(count == 0
+    private void updateCounts() {
+        int hiddenCount = hiddenSet.size();
+        countText.setText(getString(R.string.count_total, allApps.size()));
+        restoreCountText.setText(hiddenCount == 0
                 ? getString(R.string.count_none)
-                : getString(R.string.count_hidden, count));
+                : getString(R.string.count_hidden, hiddenCount));
     }
 
     // ------------------------------------------------------------------
@@ -266,9 +308,11 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
         }
         final String failure = error;
         mainHandler.post(() -> {
+            // 无论成功与否都重新绑定：失败时这就是开关的"还原"。
             adapter.setHiddenSet(hiddenSet);
             if (failure == null) {
-                updateCount();
+                updateCounts();
+                applyFilter();
                 refreshStatus();
                 toast(getString(R.string.toast_saved));
             } else {
@@ -309,13 +353,14 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
     }
 
     private void confirmRestoreAll() {
-        if (hiddenSet.isEmpty()) {
+        int count = hiddenSet.size();
+        if (count == 0) {
             toast(getString(R.string.toast_nothing_to_restore));
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle(R.string.dialog_restore_title)
-                .setMessage(R.string.dialog_restore_message)
+                .setMessage(getString(R.string.dialog_restore_message, count))
                 .setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.dialog_confirm, (dialog, which) -> restoreAll())
                 .show();
@@ -331,9 +376,18 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
         hiddenSet = new HiddenSet();
         configDegraded = false;
         adapter.setHiddenSet(hiddenSet);
-        updateCount();
+        updateCounts();
+        applyFilter();
         refreshStatus();
-        toast(getString(R.string.toast_saved));
+        toast(getString(R.string.toast_restored));
+    }
+
+    private void showSupportScope() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.dialog_support_title)
+                .setMessage(R.string.footer_note)
+                .setPositiveButton(R.string.dialog_close, null)
+                .show();
     }
 
     // ------------------------------------------------------------------
@@ -383,7 +437,7 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
             valueScope.setText(R.string.value_unknown);
         }
 
-        // 配置同步
+        // 隐藏设置：模块"保存了什么"
         if (!connected) {
             setDot(dotConfig, R.color.state_warn);
             valueConfig.setText(R.string.config_local_only);
@@ -395,10 +449,10 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
             valueConfig.setText(R.string.config_empty);
         } else {
             setDot(dotConfig, R.color.state_ok);
-            valueConfig.setText(R.string.config_synced);
+            valueConfig.setText(getString(R.string.config_synced, hiddenSet.size()));
         }
 
-        // 注入状态（框架上报，不等于"已生效"）
+        // 桌面生效：框架上报，不等于"已生效"
         if (connected) {
             List<HookedTarget> targets = null;
             try {
@@ -420,8 +474,9 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
                 setDot(dotInject, R.color.state_idle);
                 valueInject.setText(R.string.inject_none);
             } else {
-                boolean upToDate = matched.getState() == HookedTarget.State.UP_TO_DATE;
-                setDot(dotInject, upToDate ? R.color.state_ok : R.color.state_warn);
+                // 一律用"警告"色：框架说进程已注入，但模块拿不到 Hook 回执，
+                // 无法证明图标真的被隐藏，因此不用"成功"色。
+                setDot(dotInject, R.color.state_warn);
                 valueInject.setText(getString(R.string.inject_reported,
                         matched.getProcessName() + " · " + matched.getState()));
             }

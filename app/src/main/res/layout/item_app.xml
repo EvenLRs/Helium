@@ -8,16 +8,18 @@
     android:minHeight="68dp"
     android:orientation="horizontal"
     android:paddingStart="8dp"
-    android:paddingTop="10dp"
-    android:paddingEnd="4dp"
-    android:paddingBottom="10dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="0dp"
+    android:paddingBottom="8dp"
     tools:ignore="Overdraw">
 
+    <!-- 装饰性图标：旁边的文字已经表达了同样的信息，对无障碍树隐藏。 -->
     <ImageView
         android:id="@+id/appIcon"
         android:layout_width="44dp"
         android:layout_height="44dp"
-        android:contentDescription="@null" />
+        android:contentDescription="@null"
+        android:importantForAccessibility="no" />
 
     <LinearLayout
         android:layout_width="0dp"
@@ -44,13 +46,35 @@
             android:maxLines="1"
             android:textColor="@color/on_surface_variant"
             android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/appHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/state_warn"
+            android:textSize="11sp"
+            android:visibility="gone" />
     </LinearLayout>
+
+    <!-- 明确“打开”按钮：48dp 触控区。默认文案在 XML 里给出，
+         适配器会按条目覆盖成“在模块内打开「应用名」”。 -->
+    <ImageButton
+        android:id="@+id/openButton"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/action_open"
+        android:padding="12dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_open" />
 
     <Switch
         android:id="@+id/switchHide"
         android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:contentDescription="@string/app_name"
+        android:layout_height="48dp"
         android:showText="false" />
 
 </LinearLayout>
