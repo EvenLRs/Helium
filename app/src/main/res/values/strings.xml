@@ -47,6 +47,7 @@
     <string name="count_total">共 %1$d 个应用</string>
     <string name="count_hidden">已隐藏 %1$d 个应用</string>
     <string name="count_none">尚未隐藏任何应用</string>
+    <string name="count_unconfirmed">上次保存未确认：显示最后确认的 %1$d 条隐藏记录（远端实际状态未知）</string>
 
     <string name="empty_list">没有找到带启动入口的应用</string>
     <string name="empty_search">没有匹配的应用，试试应用名或包名的片段</string>
@@ -62,6 +63,7 @@
 
     <string name="dialog_restore_title">全部恢复</string>
     <string name="dialog_restore_message">将清除全部 %1$d 条隐藏记录。已隐藏的桌面图标需要桌面重新读取列表后才会刷新（本模块不会自动重启桌面）。</string>
+    <string name="dialog_restore_unconfirmed_message">上次保存结果未确认，远端实际隐藏状态未知。\n\n将向框架重新提交"清空全部隐藏"的意图；提交成功后配置状态恢复为已确认。\n\n界面显示的最后确认隐藏记录：%1$d 条（仅代表本地镜像，不代表远端实际数量）。</string>
     <string name="dialog_confirm">确定恢复</string>
     <string name="dialog_cancel">取消</string>
     <string name="dialog_support_title">支持范围与已知限制</string>

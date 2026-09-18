@@ -325,6 +325,42 @@ public class ConfigStoreTest {
     }
 
     // ------------------------------------------------------------------
+    // 端到端恢复路径：未确认 + 空镜像 → 重新提交空集
+    // ------------------------------------------------------------------
+
+    @Test
+    public void unconfirmedEmptyMirrorSequenceClearsOnConfirmedCommitAndKeepsOnFailure() {
+        FakeRemotePreferences remote = new FakeRemotePreferences();
+        FakeSharedPreferences mirror = new FakeSharedPreferences();
+        ConfigStore store = storeFor(remote, mirror);
+
+        // 场景：最后确认为空集 → 发起隐藏 → 保存失败 + 补偿失败 → 未确认且镜像为空。
+        assertTrue(store.save(setOf()).isApplied()); // 已确认空集基线
+        remote.failCommit = true;
+        assertEquals(ConfigStore.SaveStatus.UNKNOWN_STATE, store.save(setOf("com.x")).status);
+
+        // 镜像为空 + 未确认（RestoreGate 决策此时允许提交空集——见 RestoreGateTest）。
+        assertEquals(ConfigStore.STATE_UNCONFIRMED, mirrorState(mirror));
+        assertEquals("", mirrorRaw(mirror));
+
+        // 全部恢复提交失败：未知必须保留，镜像仍为空且不被污染。
+        assertEquals(ConfigStore.SaveStatus.UNKNOWN_STATE, store.save(setOf()).status);
+        assertEquals(ConfigStore.STATE_UNCONFIRMED, mirrorState(mirror));
+        assertEquals("", mirrorRaw(mirror));
+        assertFalse(store.load().synced);
+
+        // 恢复途径：提交成功 → 清除未确认。
+        remote.failCommit = false;
+        assertTrue(store.save(setOf()).isApplied());
+        assertEquals(ConfigStore.STATE_CONFIRMED, mirrorState(mirror));
+        ConfigStore.Snapshot confirmed = store.load();
+        assertTrue(confirmed.synced);
+        assertFalse(confirmed.unconfirmed);
+        assertTrue(confirmed.hidden.isEmpty());
+        assertEquals("", remote.remote.get(Config.KEY_HIDDEN_PACKAGES));
+    }
+
+    // ------------------------------------------------------------------
     // 文案诚实性
     // ------------------------------------------------------------------
 

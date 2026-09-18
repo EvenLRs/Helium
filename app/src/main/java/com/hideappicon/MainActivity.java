@@ -298,9 +298,14 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
     private void updateCounts() {
         int hiddenCount = hiddenSet.size();
         countText.setText(getString(R.string.count_total, allApps.size()));
-        restoreCountText.setText(hiddenCount == 0
-                ? getString(R.string.count_none)
-                : getString(R.string.count_hidden, hiddenCount));
+        if (configUnconfirmed) {
+            // 未确认状态：镜像计数只是"最后确认值"，不得表述为远端实际隐藏数量。
+            restoreCountText.setText(getString(R.string.count_unconfirmed, hiddenCount));
+        } else {
+            restoreCountText.setText(hiddenCount == 0
+                    ? getString(R.string.count_none)
+                    : getString(R.string.count_hidden, hiddenCount));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -381,13 +386,19 @@ public class MainActivity extends Activity implements AppListAdapter.Callbacks {
 
     private void confirmRestoreAll() {
         int count = hiddenSet.size();
-        if (count == 0) {
+        // 未确认状态（上次保存结果未知）必须始终允许提交空集：
+        // 提交空集是重新提交用户意图、以一次成功的远程 commit 解除未知的途径。
+        // 镜像计数为 0 不代表远端实际隐藏 0 个应用，不得据此拦截。
+        if (RestoreGate.decide(count, configUnconfirmed)
+                == RestoreGate.Decision.NOTHING_TO_RESTORE) {
             toast(getString(R.string.toast_nothing_to_restore));
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle(R.string.dialog_restore_title)
-                .setMessage(getString(R.string.dialog_restore_message, count))
+                .setMessage(configUnconfirmed
+                        ? getString(R.string.dialog_restore_unconfirmed_message, count)
+                        : getString(R.string.dialog_restore_message, count))
                 .setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.dialog_confirm, (dialog, which) -> restoreAll())
                 .show();
