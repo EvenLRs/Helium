@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "hide_app_icon"
+rootProject.name = "Helium"
 include(":app")

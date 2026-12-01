@@ -1,81 +1,119 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-
-    <string name="app_name">隐藏应用图标</string>
-    <string name="app_description">在桌面隐藏选定应用的图标，并可从本模块内启动这些应用。</string>
-
-    <string name="header_subtitle">选择要隐藏的应用；隐藏后可从本模块内打开它们。</string>
-
-    <string name="section_status">状态</string>
-
-    <string name="status_framework_label">框架服务</string>
-    <string name="status_scope_label">作用域</string>
-    <string name="status_config_label">隐藏设置</string>
-    <string name="status_inject_label">桌面生效</string>
-
-    <string name="value_disconnected">未连接</string>
-    <string name="value_unknown">未知</string>
-
-    <string name="framework_detail">%1$s · API %2$d</string>
-
-    <string name="scope_granted">已授权 %1$s</string>
-    <string name="scope_missing">未包含 %1$s（模块不会生效）</string>
-    <string name="scope_unreadable">无法读取</string>
-
-    <string name="config_synced">已保存到框架（%1$d 项）</string>
-    <string name="config_local_only">未保存：框架未连接</string>
-    <string name="config_read_failed">框架读取失败：显示本地镜像，桌面状态未知</string>
-    <string name="config_unconfirmed">上次保存结果未确认：显示最后确认的设置，桌面状态未知。请重新勾选保存或全部恢复以确认</string>
-    <string name="config_error">同步异常：本地视图可能已过期</string>
-    <string name="config_empty">尚未保存任何隐藏设置</string>
-
-    <string name="inject_reported">框架上报已注入：%1$s</string>
-    <string name="inject_none">框架未上报已注入的桌面进程</string>
-    <string name="inject_verified_note">“隐藏设置”是模块保存了什么；“桌面生效”只是框架上报的注入状态，两者都不是“图标已隐藏”的证明。</string>
-
-    <string name="search_hint">搜索应用名或包名</string>
-
-    <string name="filter_all">全部</string>
-    <string name="filter_hidden">已隐藏</string>
-
-    <string name="action_refresh">刷新</string>
-    <string name="action_open">打开</string>
-    <string name="action_restore_all">全部恢复</string>
-    <string name="action_support_scope">支持范围与已知限制</string>
-    <string name="action_view">查看</string>
-
-    <string name="count_total">共 %1$d 个应用</string>
-    <string name="count_hidden">已隐藏 %1$d 个应用</string>
-    <string name="count_none">尚未隐藏任何应用</string>
-    <string name="count_unconfirmed">上次保存未确认：显示最后确认的 %1$d 条隐藏记录（远端实际状态未知）</string>
-
-    <string name="empty_list">没有找到带启动入口的应用</string>
-    <string name="empty_search">没有匹配的应用，试试应用名或包名的片段</string>
-    <string name="empty_hidden_filter">还没有隐藏任何应用，先在上方勾选</string>
-    <string name="list_loading">正在读取应用列表…</string>
-
-    <string name="item_protected_hint">受保护：本模块与当前桌面入口不可隐藏</string>
-    <string name="item_no_entry_hint">没有可用的启动入口</string>
-
-    <string name="a11y_hide_switch">隐藏「%1$s」</string>
-    <string name="a11y_hide_switch_protected">「%1$s」受保护，不可隐藏</string>
-    <string name="a11y_open_button">在模块内打开「%1$s」</string>
-
-    <string name="dialog_restore_title">全部恢复</string>
-    <string name="dialog_restore_message">将清除全部 %1$d 条隐藏记录。已隐藏的桌面图标需要桌面重新读取列表后才会刷新（本模块不会自动重启桌面）。</string>
-    <string name="dialog_restore_unconfirmed_message">上次保存结果未确认，远端实际隐藏状态未知。\n\n将向框架重新提交"清空全部隐藏"的意图；提交成功后配置状态恢复为已确认。\n\n界面显示的最后确认隐藏记录：%1$d 条（仅代表本地镜像，不代表远端实际数量）。</string>
-    <string name="dialog_confirm">确定恢复</string>
-    <string name="dialog_cancel">取消</string>
-    <string name="dialog_support_title">支持范围与已知限制</string>
-    <string name="dialog_close">关闭</string>
-
-    <string name="toast_no_entry">该应用没有可用的启动入口，无法在本模块内打开</string>
-    <string name="toast_launch_failed">启动失败：%1$s</string>
-    <string name="toast_saved">已保存隐藏设置（是否在桌面生效未验证）</string>
-    <string name="toast_restored">已清除全部隐藏设置（桌面需重新读取列表后刷新）</string>
-    <string name="toast_nothing_to_restore">当前没有隐藏记录</string>
-    <string name="toast_self_protected">本模块与当前桌面入口不可隐藏</string>
-
-    <string name="footer_note">支持范围：只拦截目标桌面进程（com.miui.home）通过公共 API LauncherApps.getActivityList 枚举桌面图标的结果。\n\n不修改任何应用的启用状态、不注入目标应用、不清除桌面数据、不自动重启桌面进程。\n\n桌面可能缓存已有图标或走其他路径（工作台缓存、抽屉、搜索、快捷方式），这些不在拦截范围内；必要时请自行重启桌面。\n\n完整 HyperOS 真机行为尚未验证；目标桌面包名 com.miui.home 是待真机确认的假设。</string>
-
+    <string name="app_name">Helium</string>
+    <string name="app_description">Hide selected launcher icons and open the apps from Helium.</string>
+    <string name="status_framework_label">Framework service</string>
+    <string name="status_config_label">Hidden app settings</string>
+    <string name="status_inject_label">Filter processes</string>
+    <string name="value_disconnected">Disconnected</string>
+    <string name="value_unknown">Unknown</string>
+    <string name="framework_detail">Connected · %1$s · API %2$d</string>
+    <string name="scope_granted">%1$s · Granted</string>
+    <string name="scope_missing">%1$s · Not granted</string>
+    <string name="scope_unreadable">Could not read</string>
+    <string name="config_synced">%1$d synced · Source: framework</string>
+    <string name="config_local_only">Showing local records: framework disconnected</string>
+    <string name="config_read_failed">Read failed: showing local records. Launcher state is unknown.</string>
+    <string name="config_unconfirmed">Save unconfirmed. Showing the last confirmed settings. Save again or restore all to confirm.</string>
+    <string name="config_empty">No hidden app settings saved</string>
+    <string name="inject_reported">Framework reports injection: %1$s</string>
+    <string name="inject_none">The framework has not reported injection into the system framework or launcher.</string>
+    <string name="search_hint">Search app names or packages</string>
+    <string name="type_user_apps">User</string>
+    <string name="type_system_apps">System</string>
+    <string name="type_modules">Modules</string>
+    <string name="action_restore_all">Restore all</string>
+    <string name="empty_list">No apps in this category</string>
+    <string name="empty_search">No matches. Try part of an app name or package.</string>
+    <string name="list_loading">Loading apps…</string>
+    <string name="a11y_hide_switch_protected">%1$s is protected and cannot be hidden</string>
+    <string name="dialog_restore_title">Restore all</string>
+    <string name="dialog_restore_message">Clear all %1$d hidden app records? Launchers that support automatic refresh will update the app drawer.</string>
+    <string name="dialog_restore_unconfirmed_message">The last save is unconfirmed. The framework state is unknown.\n\nHelium will ask the framework to clear all hidden app settings. A successful save confirms the configuration.\n\nLast confirmed local records: %1$d. This count may differ from the framework.</string>
+    <string name="dialog_confirm">Restore</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="toast_no_entry">This app has no available launch entry.</string>
+    <string name="toast_launch_failed">Could not open app: %1$s</string>
+    <string name="toast_saved">Saved. The launcher will refresh automatically if supported.</string>
+    <string name="toast_restored">Hidden app settings cleared. The launcher will refresh automatically if supported.</string>
+    <string name="toast_nothing_to_restore">There are no hidden app records.</string>
+    <string name="search_hidden">Search hidden apps</string>
+    <string name="search_clear">Clear search</string>
+    <string name="menu_more">More options</string>
+    <string name="back">Back</string>
+    <string name="status_title">Runtime status</string>
+    <string name="reload">Reload</string>
+    <string name="settings">Settings</string>
+    <string name="about">About</string>
+    <string name="about_version">%1$s %2$s</string>
+    <string name="close">Close</string>
+    <string name="enable_steps">Setup instructions</string>
+    <string name="enable_steps_body">Enable Helium in LSPosed, select the launcher and system framework, then restart your device.</string>
+    <string name="see_steps">View instructions</string>
+    <string name="see_enable_steps">View setup instructions</string>
+    <string name="manage_title">Manage hidden apps</string>
+    <string name="home_group">Hidden</string>
+    <string name="home_tap">Tap to open</string>
+    <string name="home_local">Local records</string>
+    <string name="home_last_confirmed">Last confirmed</string>
+    <string name="home_empty_title">No hidden apps yet</string>
+    <string name="home_empty_message">Hidden apps will appear here.</string>
+    <string name="home_choose_apps">Choose apps to hide</string>
+    <string name="home_no_results">Find apps that are not hidden on the management screen.</string>
+    <string name="home_open_app">Open %1$s</string>
+    <string name="alert_unconfirmed">Save unconfirmed</string>
+    <string name="alert_unconfirmed_body">Framework settings could not be confirmed. Launcher behavior is unknown.</string>
+    <string name="alert_unconfirmed_action">Open management</string>
+    <string name="alert_unconfirmed_followup">Save again or restore all</string>
+    <string name="alert_disconnected">Framework disconnected</string>
+    <string name="alert_disconnected_body">Settings cannot be saved. You can still open apps.</string>
+    <string name="alert_read_failed">Read failed</string>
+    <string name="alert_read_failed_body">Showing local records. Launcher state is unknown.</string>
+    <string name="alert_scope">Items that need attention: %1$d</string>
+    <string name="alert_scope_system">Select the system framework and restart your device.</string>
+    <string name="alert_scope_desktop">Select the launcher and restart your device.</string>
+    <string name="alert_scope_both">Select the system framework and launcher, then restart your device.</string>
+    <string name="alert_injection">Filter processes not injected</string>
+    <string name="alert_injection_body">The framework did not report that the launcher loaded Helium. Check again after restarting.</string>
+    <string name="manage_disconnected">Framework disconnected. Changes cannot be saved.</string>
+    <string name="manage_unconfirmed_body">Framework restoration could not be confirmed. Launcher behavior is unknown. The list shows the last confirmed state.</string>
+    <string name="other_apps">Other apps</string>
+    <string name="pending_hide">Will hide</string>
+    <string name="pending_show">Will unhide</string>
+    <string name="protected_home">Current launcher · Protected</string>
+    <string name="app_and_package">%1$s, %2$s</string>
+    <string name="state_selected">Selected</string>
+    <string name="state_unselected">Not selected</string>
+    <string name="pending_state">%1$s, %2$s</string>
+    <string name="discard">Discard</string>
+    <string name="discard_title">Discard changes?</string>
+    <string name="continue_editing">Keep editing</string>
+    <string name="changes_summary">Hide +%1$d · Unhide −%2$d</string>
+    <string name="changes_summary_hide">Hide +%1$d</string>
+    <string name="changes_summary_show">Unhide −%1$d</string>
+    <string name="save">Save</string>
+    <string name="save_again">Save again</string>
+    <string name="save_confirm_title">Save these %1$d changes?</string>
+    <string name="save_group_hide">Will hide %1$d</string>
+    <string name="save_group_show">Will unhide %1$d</string>
+    <string name="save_dock_warning">Unhidden apps return to the app drawer. Place them back on the home screen or Dock manually.</string>
+    <string name="save_self_recovery">LSPosed Manager › Modules › Helium</string>
+    <string name="save_return_edit">Back to editing</string>
+    <string name="save_failed_restored">Changes were not saved. The previous configuration was restored. The launcher refresh result is unknown.</string>
+    <string name="save_disconnected">Framework disconnected. Settings were not saved. The launcher will not change.</string>
+    <string name="save_service_error">Framework service error. Settings were not saved. The launcher will not change.</string>
+    <string name="appearance">Appearance</string>
+    <string name="follow_system">Follow system dark mode</string>
+    <string name="follow_system_subtitle">Switch between light and dark with the system setting</string>
+    <string name="dark_mode">Dark mode</string>
+    <string name="system_light">Set by system · Currently light</string>
+    <string name="system_dark">Set by system · Currently dark</string>
+    <string name="always_light">Always use light mode</string>
+    <string name="always_dark">Always use dark mode</string>
+    <string name="status_intro">This panel shows what the framework reports.</string>
+    <string name="status_scope_desktop">Scope · Xiaomi launcher</string>
+    <string name="status_scope_system">Scope · System framework</string>
+    <string name="status_effect_title">Why isn’t the effect confirmed?</string>
+    <string name="status_effect_body">Helium does not get a launcher refresh receipt and cannot verify that icons disappeared. If they are still visible, restart the launcher from its settings.</string>
+    <string name="status_self_hidden">Helium is hidden. Open it from LSPosed Manager.</string>
 </resources>
