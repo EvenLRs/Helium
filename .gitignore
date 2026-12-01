@@ -22,3 +22,8 @@ keystore.properties
 *.ap_
 *.dex
 captures/
+
+# 本机工具与说明文档，不入库
+.agents/skills/
+.specify/
+README.md
