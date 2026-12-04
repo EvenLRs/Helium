@@ -224,10 +224,13 @@ public class PrivilegedServiceAuthTest {
         RootExecutor restarted = new RootExecutor(
                 cmd -> new RootExecutor.ShellOutput(true, 0, "", ""),
                 () -> {}, 5000L, markerDir);
+        // 同一次开机内的重启：用宿主机当前 boot_id（macOS 无此文件为 null，Linux CI 为真实值），
+        // 避免固定字符串在 Linux 上被误判为已整机重启。
+        String sameBoot = BootIdReader.read();
         org.junit.Assert.assertFalse(restarted.isCommandConfirmedFinished(
-                "op-shell-dead", com.hai.helium.managed.ChannelId.ROOT, "boot-1"));
+                "op-shell-dead", com.hai.helium.managed.ChannelId.ROOT, sameBoot));
         org.junit.Assert.assertFalse(restarted.isCommandConfirmedFinished(
-                "op-shell-dead", com.hai.helium.managed.ChannelId.SHIZUKU_ADB, "boot-1"));
+                "op-shell-dead", com.hai.helium.managed.ChannelId.SHIZUKU_ADB, sameBoot));
         // Different non-empty boot_id proves reboot boundary
         assertTrue(BootIdReader.hasRebooted("boot-1", "boot-2"));
         org.junit.Assert.assertFalse(BootIdReader.hasRebooted("boot-1", "boot-1"));
