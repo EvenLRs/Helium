@@ -119,7 +119,7 @@
 
     <!-- P3: Execution channel & auth guide -->
     <string name="channel_section_title">Execution channel</string>
-    <string name="channel_status_ready_root">Ready · Root (uid 0)</string>
+    <string name="channel_status_active">Active: %1$s</string>
     <string name="channel_status_ready_shizuku_root">Ready · Shizuku (Root, uid 0)</string>
     <string name="channel_status_ready_shizuku_adb">Ready · Shizuku (ADB, uid 2000)</string>
     <string name="channel_status_no_root">No Root permission</string>
@@ -136,7 +136,7 @@
     <string name="channel_cap_none">No freeze methods available</string>
     <string name="channel_cap_adb_note">ADB mode does not support Hide</string>
     <string name="channel_pref_label">Channel preference</string>
-    <string name="channel_pref_auto">Auto (Root first)</string>
+    <string name="channel_pref_auto">Auto</string>
     <string name="channel_pref_root">Root only</string>
     <string name="channel_pref_shizuku">Shizuku only</string>
     <string name="channel_recheck">Recheck</string>
@@ -240,21 +240,21 @@
     <string name="chip_stash">Stash</string>
     <string name="chip_freeze">Freeze</string>
     <string name="chip_freeze_with_method">Freeze · %1$s</string>
-    <string name="app_settings_title">App settings</string>
     <string name="app_settings_stash_sub">Hide launcher icon via LSPosed without changing app state</string>
-    <string name="app_settings_freeze_sub">Freeze app using %1$s</string>
     <string name="app_settings_freeze_unselected">Select a freeze method in Settings first</string>
     <string name="app_settings_system_note">System app: Freeze is off by default</string>
     <string name="app_settings_protected">Protected · Cannot freeze</string>
     <string name="app_settings_lsposed_needed">LSPosed unavailable: Stash disabled</string>
-    <string name="app_settings_both_off_note">Turning both off removes this app from the list</string>
     <string name="missing_group_title">App no longer installed · %1$d</string>
     <string name="missing_clear">Clear</string>
     <string name="missing_undo_clear">Undo</string>
     <string name="missing_clear_all">Clear all</string>
     <string name="missing_will_clear">Will clear</string>
     <string name="missing_badge">Not installed</string>
+    <string name="changes_summary_add">Add +%1$d</string>
+    <string name="changes_summary_remove">Remove −%1$d</string>
     <string name="changes_summary_clear">Clear %1$d</string>
+    <string name="changes_summary_modify">Changed %1$d</string>
     <string name="save_group_clear">Will clear %1$d missing</string>
     <string name="remove_all_list">Remove all from list</string>
     <string name="banner_readonly_store">Configuration is from a newer version (read-only)</string>

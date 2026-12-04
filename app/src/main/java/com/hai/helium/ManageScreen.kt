@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hai.helium.action.TransitionPlanner
 import com.hai.helium.managed.AppliedState
+import com.hai.helium.managed.FreezeMethod
 import com.hai.helium.managed.ManagedEntry
 import com.hai.helium.managed.MethodPolicy
 import com.hai.helium.managed.ProtectedPackages
@@ -57,7 +58,6 @@ internal fun ManageScreen(
     var draftOverrides by remember { mutableStateOf<Map<String, AppToggleState?>>(emptyMap()) }
     var clearMissing by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
     var explicitRefreeze by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
-    var editingApp by remember { mutableStateOf<AppEntry?>(null) }
     var dialog by rememberSaveable { mutableStateOf<ManageDialog?>(null) }
     var batchResultSummary by remember { mutableStateOf<BatchResultSummary?>(null) }
 
@@ -86,6 +86,8 @@ internal fun ManageScreen(
     val hasEdits = changes.isNotEmpty()
     val canEdit = !state.loading && !state.saving && !state.refreshing && !state.storeReadOnly
     val refreezeAvailability = ManageDraft.evaluateRefreezeExternal(state.freezeMethod, state.channel)
+    val stashAvailability = ManageDraft.evaluateStash(state.framework)
+    val systemFreezeNote = stringResource(R.string.app_settings_system_note)
 
     val filtered = remember(type, query, orderedApps) {
         if (query.isBlank()) orderedApps.filter { it.app.type == type }
@@ -160,6 +162,65 @@ internal fun ManageScreen(
         }
     }
 
+    @Composable
+    fun DraftAppRow(app: AppEntry, alwaysShowActions: Boolean) {
+        val pkg = app.packageName
+        val original = state.managed[pkg]
+        val currentToggle = if (draftOverrides.containsKey(pkg)) {
+            draftOverrides[pkg]
+        } else {
+            original?.let { AppToggleState(it.iconHidden, it.frozen) }
+        }
+        val isSystem = app.app.type == AppType.SYSTEM
+        val level = ProtectedPackages.classify(pkg, isSystem, state.protection)
+        val freezeAvailability = MethodPolicy.evaluateForApp(
+            state.freezeMethod, state.channel.capabilities, level, state.protection.queryFailed,
+        )
+        val actions = ManageDraft.rowActions(currentToggle, stashAvailability, freezeAvailability, canEdit)
+
+        fun updateDraft(next: AppToggleState?) {
+            draftOverrides = draftOverrides + (pkg to next)
+            explicitRefreeze = ManageDraft.refreezeAfterToggle(pkg, next, explicitRefreeze)
+        }
+
+        ManageAppRow(
+            app = app,
+            actions = actions,
+            freezeMethod = state.freezeMethod,
+            alwaysShowActions = alwaysShowActions,
+            isExternallyThawed = original?.applied == AppliedState.EXTERNALLY_THAWED,
+            markedForRefreeze = pkg in explicitRefreeze,
+            refreezeAvailability = refreezeAvailability,
+            onToggleRefreeze = {
+                explicitRefreeze = if (pkg in explicitRefreeze) explicitRefreeze - pkg else explicitRefreeze + pkg
+            },
+            isProtectedHard = level == ProtectedPackages.ProtectionLevel.HARD,
+            enabled = canEdit,
+            onTapRow = {
+                val prefill = ManageDraft.computeDefaultPrefill(
+                    pkg = pkg,
+                    isSystemApp = isSystem,
+                    lsposedConnected = stashAvailability == StashAvailability.AVAILABLE,
+                    defaultIconHidden = state.defaultIconHidden,
+                    defaultFrozenUser = state.defaultFrozenUser,
+                    defaultFrozenSystem = state.defaultFrozenSystem,
+                    globalMethod = state.freezeMethod,
+                    capabilities = state.channel.capabilities,
+                    protection = state.protection,
+                )
+                val result = ManageDraft.tapRow(pkg, currentToggle, prefill, ::updateDraft)
+                if (result == AddDraftResult.BOTH_OFF_BLOCKED) notify(lsposedNeeded)
+            },
+            onToggleStash = { updateDraft(ManageDraft.toggleStash(currentToggle, actions)) },
+            onToggleFreeze = {
+                val next = ManageDraft.toggleFreeze(currentToggle, actions)
+                updateDraft(next)
+                if (isSystem && !actions.freezeOn && next?.frozen == true) notify(systemFreezeNote)
+            },
+            onGoSettings = onSettings,
+        )
+    }
+
     Surface(modifier.fillMaxSize().testTag("manage_screen"), color = MaterialTheme.colorScheme.surface) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 840.dp
@@ -180,13 +241,12 @@ internal fun ManageScreen(
                 },
                 bottomBar = {
                     if (hasEdits) {
-                        val addedCount = changes.count { !it.oldIconHidden && !it.oldFrozen && (it.newIconHidden || it.newFrozen) }
-                        val removedCount = changes.count { (it.oldIconHidden || it.oldFrozen) && !it.newIconHidden && !it.newFrozen && !it.isMissing }
-                        val clearCount = changes.count { it.clearMissing }
+                        val counts = ManageDraft.summarizeCounts(changes)
                         val summary = buildList {
-                            if (addedCount > 0) add("+${addedCount}")
-                            if (removedCount > 0) add("−${removedCount}")
-                            if (clearCount > 0) add(stringResource(R.string.changes_summary_clear, clearCount))
+                            if (counts.added > 0) add(stringResource(R.string.changes_summary_add, counts.added))
+                            if (counts.removed > 0) add(stringResource(R.string.changes_summary_remove, counts.removed))
+                            if (counts.modified > 0) add(stringResource(R.string.changes_summary_modify, counts.modified))
+                            if (counts.cleared > 0) add(stringResource(R.string.changes_summary_clear, counts.cleared))
                         }.joinToString(" · ")
                         ManageBottomBar(
                             summary = summary,
@@ -346,53 +406,7 @@ internal fun ManageScreen(
                                 )
                             }
                             itemsIndexed(inListApps, key = { _, a -> "in_${a.packageName}" }) { _, app ->
-                                val orig = state.managed[app.packageName]
-                                val currentToggle = if (draftOverrides.containsKey(app.packageName)) {
-                                    draftOverrides[app.packageName]
-                                } else orig?.let { AppToggleState(it.iconHidden, it.frozen) }
-                                ManageAppRow(
-                                    app = app,
-                                    toggle = currentToggle,
-                                    freezeMethod = state.freezeMethod,
-                                    isExternallyThawed = state.managed[app.packageName]?.applied == AppliedState.EXTERNALLY_THAWED,
-                                    markedForRefreeze = app.packageName in explicitRefreeze,
-                                    refreezeAvailability = refreezeAvailability,
-                                    onToggleRefreeze = {
-                                        explicitRefreeze = if (app.packageName in explicitRefreeze) {
-                                            explicitRefreeze - app.packageName
-                                        } else {
-                                            explicitRefreeze + app.packageName
-                                        }
-                                    },
-                                    isProtectedHard = ProtectedPackages.classify(
-                                        app.packageName, app.app.type == AppType.SYSTEM, state.protection,
-                                    ) == ProtectedPackages.ProtectionLevel.HARD,
-                                    enabled = canEdit,
-                                    onTapRow = {
-                                        val stashAvail = ManageDraft.evaluateStash(state.framework)
-                                        val prefill = ManageDraft.computeDefaultPrefill(
-                                            pkg = app.packageName,
-                                            isSystemApp = app.app.type == AppType.SYSTEM,
-                                            lsposedConnected = stashAvail == StashAvailability.AVAILABLE,
-                                            defaultIconHidden = state.defaultIconHidden,
-                                            defaultFrozenUser = state.defaultFrozenUser,
-                                            defaultFrozenSystem = state.defaultFrozenSystem,
-                                            globalMethod = state.freezeMethod,
-                                            capabilities = state.channel.capabilities,
-                                            protection = state.protection,
-                                        )
-                                        val res = ManageDraft.tapRow(app.packageName, currentToggle, prefill) { next ->
-                                            draftOverrides = draftOverrides + (app.packageName to next)
-                                        }
-                                        if (res == AddDraftResult.REMOVED) {
-                                            explicitRefreeze = explicitRefreeze - app.packageName
-                                        }
-                                        if (res == AddDraftResult.BOTH_OFF_BLOCKED) {
-                                            notify(lsposedNeeded)
-                                        }
-                                    },
-                                    onOpenSheet = { editingApp = app },
-                                )
+                                DraftAppRow(app, alwaysShowActions = true)
                             }
                         }
 
@@ -406,77 +420,13 @@ internal fun ManageScreen(
                                 )
                             }
                             itemsIndexed(otherApps, key = { _, a -> "out_${a.packageName}" }) { _, app ->
-                                val currentToggle = draftOverrides[app.packageName]
-                                ManageAppRow(
-                                    app = app,
-                                    toggle = currentToggle,
-                                    freezeMethod = state.freezeMethod,
-                                    isExternallyThawed = state.managed[app.packageName]?.applied == AppliedState.EXTERNALLY_THAWED,
-                                    markedForRefreeze = app.packageName in explicitRefreeze,
-                                    refreezeAvailability = refreezeAvailability,
-                                    onToggleRefreeze = {
-                                        explicitRefreeze = if (app.packageName in explicitRefreeze) {
-                                            explicitRefreeze - app.packageName
-                                        } else {
-                                            explicitRefreeze + app.packageName
-                                        }
-                                    },
-                                    isProtectedHard = ProtectedPackages.classify(
-                                        app.packageName, app.app.type == AppType.SYSTEM, state.protection,
-                                    ) == ProtectedPackages.ProtectionLevel.HARD,
-                                    enabled = canEdit,
-                                    onTapRow = {
-                                        val stashAvail = ManageDraft.evaluateStash(state.framework)
-                                        val prefill = ManageDraft.computeDefaultPrefill(
-                                            pkg = app.packageName,
-                                            isSystemApp = app.app.type == AppType.SYSTEM,
-                                            lsposedConnected = stashAvail == StashAvailability.AVAILABLE,
-                                            defaultIconHidden = state.defaultIconHidden,
-                                            defaultFrozenUser = state.defaultFrozenUser,
-                                            defaultFrozenSystem = state.defaultFrozenSystem,
-                                            globalMethod = state.freezeMethod,
-                                            capabilities = state.channel.capabilities,
-                                            protection = state.protection,
-                                        )
-                                        val res = ManageDraft.tapRow(app.packageName, currentToggle, prefill) { next ->
-                                            draftOverrides = draftOverrides + (app.packageName to next)
-                                        }
-                                        if (res == AddDraftResult.REMOVED) {
-                                            explicitRefreeze = explicitRefreeze - app.packageName
-                                        }
-                                        if (res == AddDraftResult.BOTH_OFF_BLOCKED) {
-                                            notify(lsposedNeeded)
-                                        }
-                                    },
-                                    onOpenSheet = { editingApp = app },
-                                )
+                                DraftAppRow(app, alwaysShowActions = false)
                             }
                         }
                     }
                 }
             }
         }
-    }
-
-    editingApp?.let { app ->
-        val orig = state.managed[app.packageName]
-        val currentToggle = if (draftOverrides.containsKey(app.packageName)) {
-            draftOverrides[app.packageName]
-        } else orig?.let { AppToggleState(it.iconHidden, it.frozen) }
-        AppSettingsSheet(
-            app = app,
-            current = currentToggle ?: AppToggleState(false, false),
-            state = state,
-            onUpdate = { next ->
-                val normalized = if (!next.iconHidden && !next.frozen) null else next
-                draftOverrides = draftOverrides + (app.packageName to normalized)
-                if (!next.frozen) {
-                    explicitRefreeze = explicitRefreeze - app.packageName
-                }
-            },
-            onGoSettings = { editingApp = null; onSettings() },
-            onDismiss = { editingApp = null },
-        )
     }
 
     when (dialog) {
@@ -651,81 +601,103 @@ internal fun ManageScreen(
 @Composable
 private fun ManageAppRow(
     app: AppEntry,
-    toggle: AppToggleState?,
-    freezeMethod: com.hai.helium.managed.FreezeMethod?,
-    isExternallyThawed: Boolean = false,
-    markedForRefreeze: Boolean = false,
-    refreezeAvailability: RefreezeAvailability = RefreezeAvailability.AVAILABLE,
-    onToggleRefreeze: () -> Unit = {},
+    actions: RowActions,
+    freezeMethod: FreezeMethod?,
+    alwaysShowActions: Boolean,
+    isExternallyThawed: Boolean,
+    markedForRefreeze: Boolean,
+    refreezeAvailability: RefreezeAvailability,
+    onToggleRefreeze: () -> Unit,
     isProtectedHard: Boolean,
     enabled: Boolean,
     onTapRow: () -> Unit,
-    onOpenSheet: () -> Unit,
+    onToggleStash: () -> Unit,
+    onToggleFreeze: () -> Unit,
+    onGoSettings: () -> Unit,
 ) {
-    val inDraft = toggle != null && (toggle.iconHidden || toggle.frozen)
+    val inDraft = actions.stashOn || actions.freezeOn
+    val headerEnabled = enabled && !isProtectedHard
     Surface(
-        modifier = Modifier.fillMaxWidth()
-            .clickable(enabled = enabled && !isProtectedHard, onClick = onTapRow)
-            .testTag("manage_row_${app.packageName}"),
+        modifier = Modifier.fillMaxWidth().testTag("manage_row_${app.packageName}"),
         shape = RoundedCornerShape(16.dp),
         color = if (inDraft) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
         else MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Checkbox(
-                checked = inDraft,
-                onCheckedChange = if (enabled && !isProtectedHard) { _ -> onTapRow() } else null,
-                enabled = enabled && !isProtectedHard,
-            )
-            AppIcon(app, Modifier.size(40.dp).alpha(if (isProtectedHard) 0.5f else 1f))
-            Column(Modifier.weight(1f)) {
-                Text(app.app.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (isProtectedHard) stringResource(R.string.app_settings_protected) else app.packageName,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clickable(enabled = headerEnabled, onClick = onTapRow)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Checkbox(
+                    checked = inDraft,
+                    onCheckedChange = if (headerEnabled) { _ -> onTapRow() } else null,
+                    enabled = headerEnabled,
                 )
-                if (inDraft) {
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = toggle!!.iconHidden,
-                            onClick = onOpenSheet,
-                            label = { Text(stringResource(R.string.chip_stash)) },
-                            leadingIcon = { Icon(Symbol.EyeOff, null, Modifier.size(16.dp)) },
+                AppIcon(app, Modifier.size(40.dp).alpha(if (isProtectedHard) 0.5f else 1f))
+                Column(Modifier.weight(1f)) {
+                    Text(app.app.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (isProtectedHard) stringResource(R.string.app_settings_protected) else app.packageName,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (inDraft || alwaysShowActions) {
+                Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ManageToggleButton(
+                            checked = actions.stashOn,
+                            enabled = actions.stashEnabled,
+                            label = stringResource(R.string.chip_stash),
+                            icon = Symbol.EyeOff,
+                            modifier = Modifier.testTag("manage_stash_${app.packageName}"),
+                            onClick = onToggleStash,
                         )
                         val freezeLabel = if (freezeMethod != null) {
                             stringResource(R.string.chip_freeze_with_method, freezeMethodLabel(freezeMethod))
                         } else stringResource(R.string.chip_freeze)
-                        FilterChip(
-                            selected = toggle.frozen,
-                            onClick = onOpenSheet,
-                            label = { Text(freezeLabel) },
-                            leadingIcon = { Icon(Symbol.Snowflake, null, Modifier.size(16.dp)) },
+                        ManageToggleButton(
+                            checked = actions.freezeOn,
+                            enabled = actions.freezeEnabled,
+                            label = freezeLabel,
+                            icon = Symbol.Snowflake,
+                            modifier = Modifier.testTag("manage_freeze_${app.packageName}"),
+                            onClick = onToggleFreeze,
                         )
-                        if (isExternallyThawed) {
-                            AssistChip(
-                                onClick = onOpenSheet,
-                                label = {
+                        if (isExternallyThawed && inDraft) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Symbol.SyncProblem, null, Modifier.size(16.dp))
                                     Text(
                                         stringResource(
                                             if (markedForRefreeze) R.string.badge_will_refreeze
                                             else R.string.badge_externally_thawed,
                                         ),
+                                        style = MaterialTheme.typography.labelMedium,
                                     )
-                                },
-                                leadingIcon = { Icon(Symbol.SyncProblem, null, Modifier.size(16.dp)) },
-                            )
+                                }
+                            }
                         }
                     }
-                    if (isExternallyThawed && toggle.frozen) {
-                        Spacer(Modifier.height(4.dp))
+                    ManageActionBlockedReason(actions, isProtectedHard, onGoSettings)
+                    if (isExternallyThawed && actions.freezeOn) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -760,6 +732,78 @@ private fun ManageAppRow(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManageToggleButton(
+    checked: Boolean,
+    enabled: Boolean,
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    OutlinedToggleButton(
+        checked = checked,
+        onCheckedChange = { onClick() },
+        enabled = enabled,
+        modifier = modifier.minimumInteractiveComponentSize()
+            .heightIn(min = ButtonDefaults.ExtraSmallContainerHeight),
+        colors = ToggleButtonDefaults.outlinedToggleButtonColors(
+            checkedContainerColor = MaterialTheme.colorScheme.primary,
+            checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        contentPadding = ButtonDefaults.ExtraSmallContentPadding,
+    ) {
+        if (checked) {
+            Icon(Symbol.Check, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+        }
+        Icon(icon, null, Modifier.size(16.dp))
+        Spacer(Modifier.width(ButtonDefaults.ExtraSmallIconSpacing))
+        Text(label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+internal fun manageActionBlockedReasonRes(actions: RowActions, isProtectedHard: Boolean): Int? {
+    val freezeBlocked = actions.freezeBlocked.takeUnless {
+        isProtectedHard && it == MethodPolicy.Availability.HARD_PROTECTED
+    }
+    return when (freezeBlocked) {
+        MethodPolicy.Availability.NO_GLOBAL_METHOD -> R.string.app_settings_freeze_unselected
+        MethodPolicy.Availability.HARD_PROTECTED -> R.string.app_settings_protected
+        MethodPolicy.Availability.UNSUPPORTED_BY_CHANNEL -> R.string.channel_cap_adb_note
+        MethodPolicy.Availability.NO_CHANNEL,
+        MethodPolicy.Availability.PROTECTION_QUERY_FAILED -> R.string.fab_no_channel_body
+        MethodPolicy.Availability.AVAILABLE, null -> when (actions.stashBlocked) {
+            StashAvailability.DISCONNECTED -> R.string.app_settings_lsposed_needed
+            StashAvailability.SCOPE_MISSING -> R.string.app_settings_stash_scope_missing
+            StashAvailability.NOT_INJECTED -> R.string.app_settings_stash_not_injected
+            StashAvailability.AVAILABLE, null -> null
+        }
+    }
+}
+
+@Composable
+private fun ManageActionBlockedReason(actions: RowActions, isProtectedHard: Boolean, onGoSettings: () -> Unit) {
+    val reason = manageActionBlockedReasonRes(actions, isProtectedHard) ?: return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(reason),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (actions.freezeBlocked == MethodPolicy.Availability.NO_GLOBAL_METHOD ||
+            actions.freezeBlocked == MethodPolicy.Availability.UNSUPPORTED_BY_CHANNEL
+        ) {
+            TextButton(onClick = onGoSettings) {
+                Text(stringResource(R.string.zone_go_settings))
             }
         }
     }
@@ -802,94 +846,6 @@ private fun MissingAppRow(
             TextButton(onClick = onToggleClear, enabled = enabled) {
                 Text(stringResource(if (markedForClear) R.string.missing_undo_clear else R.string.missing_clear))
             }
-        }
-    }
-}
-
-@Composable
-private fun AppSettingsSheet(
-    app: AppEntry,
-    current: AppToggleState,
-    state: HeliumState,
-    onUpdate: (AppToggleState) -> Unit,
-    onGoSettings: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val isSystem = app.app.type == AppType.SYSTEM
-    val level = ProtectedPackages.classify(app.packageName, isSystem, state.protection)
-    val freezeAvail = MethodPolicy.evaluateForApp(
-        state.freezeMethod, state.channel.capabilities, level, state.protection.queryFailed,
-    )
-    val freezeEnabled = freezeAvail == MethodPolicy.Availability.AVAILABLE || current.frozen
-    val stashAvail = ManageDraft.evaluateStash(state.framework)
-    val stashEnabled = stashAvail == StashAvailability.AVAILABLE || current.iconHidden
-
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AppIcon(app, Modifier.size(40.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(app.app.label, style = MaterialTheme.typography.titleMedium)
-                    Text(app.packageName, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            val stashSub = when (stashAvail) {
-                StashAvailability.AVAILABLE -> stringResource(R.string.app_settings_stash_sub)
-                StashAvailability.DISCONNECTED -> stringResource(R.string.app_settings_lsposed_needed)
-                StashAvailability.SCOPE_MISSING -> stringResource(R.string.app_settings_stash_scope_missing)
-                StashAvailability.NOT_INJECTED -> stringResource(R.string.app_settings_stash_not_injected)
-            }
-            PreferenceRow(
-                title = stringResource(R.string.chip_stash),
-                subtitle = stashSub,
-                icon = Symbol.EyeOff,
-                checked = current.iconHidden,
-                enabled = stashEnabled,
-                first = true,
-                tag = "sheet_stash",
-                change = { onUpdate(current.copy(iconHidden = it)) },
-            )
-            val freezeSub = when (freezeAvail) {
-                MethodPolicy.Availability.AVAILABLE ->
-                    stringResource(R.string.app_settings_freeze_sub, freezeMethodLabel(state.freezeMethod))
-                MethodPolicy.Availability.NO_GLOBAL_METHOD ->
-                    stringResource(R.string.app_settings_freeze_unselected)
-                MethodPolicy.Availability.HARD_PROTECTED ->
-                    stringResource(R.string.app_settings_protected)
-                MethodPolicy.Availability.UNSUPPORTED_BY_CHANNEL ->
-                    stringResource(R.string.channel_cap_adb_note)
-                else -> stringResource(R.string.fab_no_channel_body)
-            }
-            PreferenceRow(
-                title = stringResource(R.string.chip_freeze),
-                subtitle = freezeSub,
-                icon = Symbol.Snowflake,
-                checked = current.frozen,
-                enabled = freezeEnabled,
-                first = false,
-                tag = "sheet_freeze",
-                change = { onUpdate(current.copy(frozen = it)) },
-            )
-            if (isSystem) {
-                Text(stringResource(R.string.app_settings_system_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (freezeAvail == MethodPolicy.Availability.NO_GLOBAL_METHOD ||
-                freezeAvail == MethodPolicy.Availability.UNSUPPORTED_BY_CHANNEL
-            ) {
-                TextButton(onClick = onGoSettings) {
-                    Text(stringResource(R.string.zone_go_settings))
-                }
-            }
-            Text(stringResource(R.string.app_settings_both_off_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -13,6 +13,17 @@ internal data class AppToggleState(
     val frozen: Boolean,
 )
 
+internal data class RowActions(
+    val stashOn: Boolean,
+    val freezeOn: Boolean,
+    val stashEnabled: Boolean,
+    val freezeEnabled: Boolean,
+    val stashBlocked: StashAvailability?,
+    val freezeBlocked: MethodPolicy.Availability?,
+)
+
+internal data class CountSummary(val added: Int, val removed: Int, val modified: Int, val cleared: Int)
+
 internal enum class AddDraftResult {
     ADDED,
     REMOVED,
@@ -64,7 +75,7 @@ internal data class BatchResultSummary(
 internal object ManageDraft {
 
     /**
-     * D05 统一判据：新开启收纳是否可用（预填与设置面板共用）。
+     * D05 统一判据：新开启收纳是否可用（预填与行内按钮共用）。
      * 仅在确定不可用时阻断（断连 / 明确缺少 system 作用域 / system 明确未注入）；
      * 未知（如 scope==null 或 injectedKnown==false）与 K5（endpointsConfirmed==false）不阻断。
      */
@@ -77,6 +88,59 @@ internal object ManageDraft {
 
     fun isStashAvailable(framework: FrameworkStatus): Boolean =
         evaluateStash(framework) == StashAvailability.AVAILABLE
+
+    fun rowActions(
+        toggle: AppToggleState?,
+        stashAvail: StashAvailability,
+        freezeAvail: MethodPolicy.Availability,
+        canEdit: Boolean,
+    ): RowActions {
+        val stashOn = toggle?.iconHidden == true
+        val freezeOn = toggle?.frozen == true
+        val stashBlocked = stashAvail.takeIf { !stashOn && it != StashAvailability.AVAILABLE }
+        val freezeBlocked = freezeAvail.takeIf { !freezeOn && it != MethodPolicy.Availability.AVAILABLE }
+        return RowActions(
+            stashOn = stashOn,
+            freezeOn = freezeOn,
+            stashEnabled = canEdit && stashBlocked == null,
+            freezeEnabled = canEdit && freezeBlocked == null,
+            stashBlocked = stashBlocked,
+            freezeBlocked = freezeBlocked,
+        )
+    }
+
+    fun toggleStash(toggle: AppToggleState?, actions: RowActions): AppToggleState? {
+        if (!actions.stashEnabled) return toggle
+        return AppToggleState(iconHidden = !actions.stashOn, frozen = actions.freezeOn)
+            .takeIf { it.iconHidden || it.frozen }
+    }
+
+    fun toggleFreeze(toggle: AppToggleState?, actions: RowActions): AppToggleState? {
+        if (!actions.freezeEnabled) return toggle
+        return AppToggleState(iconHidden = actions.stashOn, frozen = !actions.freezeOn)
+            .takeIf { it.iconHidden || it.frozen }
+    }
+
+    fun refreezeAfterToggle(pkg: String, next: AppToggleState?, refreeze: Set<String>): Set<String> =
+        if (next?.frozen != true) refreeze - pkg else refreeze
+
+    fun summarizeCounts(changes: List<TransitionPlanner.AppChange>): CountSummary {
+        var added = 0
+        var removed = 0
+        var modified = 0
+        var cleared = 0
+        for (change in changes) {
+            val wasInList = change.oldIconHidden || change.oldFrozen
+            val willBeInList = change.newIconHidden || change.newFrozen
+            when {
+                change.clearMissing -> cleared++
+                !wasInList && willBeInList -> added++
+                wasInList && !willBeInList && !change.isMissing -> removed++
+                else -> modified++
+            }
+        }
+        return CountSummary(added, removed, modified, cleared)
+    }
 
     fun computeDefaultPrefill(
         pkg: String,
