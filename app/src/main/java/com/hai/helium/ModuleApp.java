@@ -5,6 +5,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import com.hai.helium.exec.ChannelManager;
+import com.hai.helium.managed.ManagedStore;
+import com.hai.helium.managed.SettingsStore;
+
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -31,10 +35,16 @@ public class ModuleApp extends Application {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private volatile XposedService service;
+    private volatile SettingsStore settingsStore;
+    private volatile ManagedStore managedStore;
+    private volatile ChannelManager channelManager;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        settingsStore = SettingsStore.from(this);
+        managedStore = ManagedStore.inFilesDir(getFilesDir());
+        channelManager = new ChannelManager(this, settingsStore);
         try {
             // 官方约定：registerListener 只调用一次。
             XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
@@ -61,6 +71,18 @@ public class ModuleApp extends Application {
     /** 当前框架服务；未连接时为 null。 */
     public XposedService service() {
         return service;
+    }
+
+    public SettingsStore settingsStore() {
+        return settingsStore;
+    }
+
+    public ManagedStore managedStore() {
+        return managedStore;
+    }
+
+    public ChannelManager channelManager() {
+        return channelManager;
     }
 
     public void addFrameworkListener(FrameworkListener listener) {

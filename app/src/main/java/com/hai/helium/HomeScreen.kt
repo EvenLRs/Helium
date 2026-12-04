@@ -6,10 +6,19 @@
 package com.hai.helium
 
 import android.graphics.drawable.AdaptiveIconDrawable
-import androidx.compose.animation.*
-import androidx.compose.animation.AnimatedVisibility as VisibilityTransition
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -18,6 +27,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -26,11 +36,16 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.center
-import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -38,6 +53,9 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,12 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
+import com.hai.helium.managed.FreezeMethod
+import com.hai.helium.managed.ManagedEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.coroutineContext
-
-private enum class HomeAlert { UNCONFIRMED, DISCONNECTED, READ_FAILURE, SCOPE, INJECTION }
 
 @Composable
 internal fun HomeScreen(
@@ -62,37 +79,63 @@ internal fun HomeScreen(
     manage: (Boolean) -> Unit,
     reload: () -> Unit,
     open: (AppEntry) -> Unit,
+    onThawAndOpen: (ManagedEntry) -> Unit = {},
+    onRefreezeAll: () -> Unit = {},
+    onPinShortcut: (AppEntry) -> Unit = {},
+    onForceStop: (AppEntry) -> Unit = {},
+    onAuthorize: () -> Unit = {},
     onStatus: () -> Unit,
     onSteps: () -> Unit,
     onSettings: () -> Unit,
     onAbout: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var showNoChannelDialog by rememberSaveable { mutableStateOf(false) }
+    var forceStopTarget by remember { mutableStateOf<AppEntry?>(null) }
     val orderedApps = rememberAppOrder(state.apps)
-    val allHidden = remember(orderedApps, state.hidden, self) {
-        orderedApps.filter { it.packageName in state.hidden && it.packageName != self }
+    val appByPkg = remember(orderedApps) { orderedApps.associateBy { it.packageName } }
+
+    val stashEntries = remember(state.zones, appByPkg, query, self) {
+        state.zones.iconOnly
+            .filter { it.packageName != self }
+            .mapNotNull { m -> appByPkg[m.packageName]?.let { it to m } }
+            .filter { (app, _) -> app.app.searchKey().contains(query.trim(), ignoreCase = true) }
     }
-    val visible = remember(orderedApps, allHidden, query, liftOff) {
-        val hiddenByPackage = (allHidden + liftOff?.removed.orEmpty()).associateBy { it.packageName }
-        orderedApps.filter {
-            it.packageName in hiddenByPackage && it.app.searchKey().contains(query.trim(), ignoreCase = true)
-        }
+    val frozenEntries = remember(state.zones, appByPkg, query, self) {
+        state.zones.frozen
+            .filter { it.packageName != self }
+            .mapNotNull { m -> appByPkg[m.packageName]?.let { it to m } }
+            .filter { (app, _) -> app.app.searchKey().contains(query.trim(), ignoreCase = true) }
     }
-    val alert = when {
-        state.loading -> null
-        state.unconfirmed -> HomeAlert.UNCONFIRMED
-        !state.framework.connected -> HomeAlert.DISCONNECTED
-        !state.synced -> HomeAlert.READ_FAILURE
-        state.framework.missingScopeCount > 0 -> HomeAlert.SCOPE
-        state.framework.injectedProcesses.isEmpty() -> HomeAlert.INJECTION
-        else -> null
+    val hasAnyApp = !state.zones.isEmpty()
+
+    val methodUnavailable = remember(state.freezeMethod, state.channel) {
+        HomeStateReducer.isMethodUnavailable(state.freezeMethod, state.channel)
     }
+    val alert = HomeStateReducer.selectHighestAlert(
+        loading = state.loading,
+        unconfirmed = state.unconfirmed,
+        unknownCount = state.unknownCount,
+        cannotThawCount = state.cannotThawCount,
+        methodUnavailable = methodUnavailable,
+        frameworkConnected = state.framework.connected,
+        synced = state.synced,
+        systemScopeMissing = state.framework.systemMissing,
+        injectedEmpty = state.framework.injectedProcesses.isEmpty(),
+        autoFreezeFailedCount = state.autoFreezeFailedCount,
+    )
+
+    val fabState = remember(state.zones, state.pendingCount, state.refreezing, state.saving, state.channel, state.freezeMethod) {
+        HomeStateReducer.computeFabState(
+            zones = state.zones,
+            pendingCount = state.pendingCount,
+            busy = state.refreezing || state.saving,
+            channel = state.channel,
+            globalMethod = state.freezeMethod,
+        )
+    }
+
     val reducedMotion = coroutineMotionDisabled()
-    var settled by remember(liftOff) { mutableStateOf(emptySet<String>()) }
-    val performLiftOff = liftOff != null && liftOff.added.isNotEmpty() && !reducedMotion
-    val displayedCount = if (performLiftOff) {
-        (liftOff.oldCount + settled.size).coerceAtMost(allHidden.size)
-    } else allHidden.size
     val addedOrder = remember(liftOff, orderedApps) {
         orderedApps.filter { it.packageName in liftOff?.added.orEmpty() }
             .mapIndexed { index, entry -> entry.packageName to index }.toMap()
@@ -120,6 +163,13 @@ internal fun HomeScreen(
             ) {
                 HeliumSearch(query, { query = it }, stringResource(R.string.search_hidden), 56.dp,
                     Modifier.weight(1f).testTag("search_hidden"))
+                Spacer(Modifier.width(8.dp))
+                FilledTonalIconButton(
+                    onClick = { manage(false) },
+                    modifier = modifier.testTag("manage_btn"),
+                ) {
+                    Icon(Symbol.Checklist, stringResource(R.string.manage_apps_title))
+                }
                 HeliumMenu { dismiss ->
                     HomeMenuItem(R.string.status_title, Symbol.RuntimeStatus) { dismiss(); onStatus() }
                     HomeMenuItem(R.string.reload, Symbol.Refresh) { dismiss(); reload() }
@@ -137,7 +187,7 @@ internal fun HomeScreen(
                     contentPadding = PaddingValues(start = margin, end = margin, top = 4.dp, bottom = 88.dp),
                 ) {
                     item {
-                        HomeAlertSlot(alert, state.framework, { manage(false) }, reload, onSteps)
+                        HomeAlertSlot(alert, state, { manage(false) }, reload, onSteps, onSettings)
                     }
                     when {
                         state.loading -> item {
@@ -146,43 +196,83 @@ internal fun HomeScreen(
                                 LoadingIndicator(Modifier.semantics { contentDescription = loadingLabel })
                             }
                         }
-                        allHidden.isEmpty() && liftOff?.removed.isNullOrEmpty() ->
-                            item { HomeEmpty { manage(false) } }
-                        visible.isEmpty() -> item {
+                        !hasAnyApp -> item { HomeEmpty { manage(false) } }
+                        stashEntries.isEmpty() && frozenEntries.isEmpty() && query.isNotBlank() -> item {
                             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(stringResource(R.string.home_no_results), textAlign = TextAlign.Center)
-                                TextButton(onClick = { manage(false) }) { Text(stringResource(R.string.manage_title)) }
+                                TextButton(onClick = { manage(false) }) { Text(stringResource(R.string.manage_apps_title)) }
                             }
                         }
                         else -> {
+                            // 1. 收纳区（在上）
                             item {
-                                GridHeader(displayedCount, performLiftOff, state.unconfirmed, !state.synced)
+                                ZoneHeader(
+                                    title = stringResource(R.string.zone_stash_title),
+                                    count = stashEntries.size,
+                                    methodBadge = null,
+                                    subtitle = stringResource(R.string.zone_stash_sub),
+                                    empty = stashEntries.isEmpty(),
+                                )
                             }
-                            val rows = visible.chunked(columns)
-                            items(rows, key = { it.first().packageName }) { row ->
-                                val last = row === rows.last()
-                                val shape = if (last) RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
-                                    else RoundedCornerShape(0.dp)
-                                Row(
-                                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, shape)
-                                        .padding(bottom = if (last) 18.dp else 14.dp),
-                                ) {
-                                    row.forEach { entry ->
-                                        key(entry.packageName) {
-                                            Box(Modifier.weight(1f)) {
-                                                GridApp(
-                                                    entry,
-                                                    newIndex = addedOrder[entry.packageName],
-                                                    departing = entry.packageName !in state.hidden,
-                                                    showTwoLines = fontScale >= 1.5f,
-                                                    reduceMotion = reducedMotion,
-                                                    onSettled = { settled = settled + entry.packageName },
-                                                    open = { open(entry) },
-                                                )
-                                            }
-                                        }
+                            if (stashEntries.isEmpty()) {
+                                item {
+                                    CollapsedZoneNote(stringResource(R.string.zone_stash_empty))
+                                }
+                            } else {
+                                val stashRows = stashEntries.chunked(columns)
+                                items(stashRows, key = { "stash_" + it.first().first.packageName }) { row ->
+                                    val last = row === stashRows.last()
+                                    ZoneGridRow(
+                                        row = row,
+                                        columns = columns,
+                                        last = last,
+                                        showTwoLines = fontScale >= 1.5f,
+                                        reduceMotion = reducedMotion,
+                                        addedOrder = addedOrder,
+                                        state = state,
+                                        onTap = { app, _ -> open(app) },
+                                        onPinShortcut = onPinShortcut,
+                                        onForceStopRequest = { forceStopTarget = it },
+                                    )
+                                }
+                            }
+
+                            item { Spacer(Modifier.height(14.dp)) }
+
+                            // 2. 冻结区（在下）
+                            item {
+                                ZoneHeader(
+                                    title = stringResource(R.string.zone_freeze_title),
+                                    count = frozenEntries.size,
+                                    methodBadge = state.freezeMethod?.let { freezeMethodLabel(it) },
+                                    subtitle = stringResource(R.string.zone_freeze_sub),
+                                    empty = frozenEntries.isEmpty(),
+                                )
+                            }
+                            if (frozenEntries.isEmpty()) {
+                                item {
+                                    if (state.freezeMethod == null) {
+                                        CollapsedUnconfiguredFreezeNote(onSettings)
+                                    } else {
+                                        CollapsedZoneNote(stringResource(R.string.zone_freeze_empty))
                                     }
-                                    if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
+                                }
+                            } else {
+                                val frozenRows = frozenEntries.chunked(columns)
+                                items(frozenRows, key = { "frozen_" + it.first().first.packageName }) { row ->
+                                    val last = row === frozenRows.last()
+                                    ZoneGridRow(
+                                        row = row,
+                                        columns = columns,
+                                        last = last,
+                                        showTwoLines = fontScale >= 1.5f,
+                                        reduceMotion = reducedMotion,
+                                        addedOrder = addedOrder,
+                                        state = state,
+                                        onTap = { _, managed -> onThawAndOpen(managed) },
+                                        onPinShortcut = onPinShortcut,
+                                        onForceStopRequest = { forceStopTarget = it },
+                                    )
                                 }
                             }
                         }
@@ -190,10 +280,191 @@ internal fun HomeScreen(
                 }
             }
         }
-        if (allHidden.isNotEmpty()) {
+
+        if (fabState !is FabState.Hidden) {
             Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
-                ManageFab(onClick = { manage(true) }, modifier = modifier)
+                OneClickFab(
+                    fabState = fabState,
+                    onClick = {
+                        when (fabState) {
+                            is FabState.Enabled -> onRefreezeAll()
+                            is FabState.ClickableNoChannel -> showNoChannelDialog = true
+                            else -> Unit
+                        }
+                    },
+                )
             }
+        }
+
+        if (showNoChannelDialog) {
+            AlertDialog(
+                onDismissRequest = { showNoChannelDialog = false },
+                title = { Text(stringResource(R.string.fab_no_channel_title)) },
+                text = { Text(stringResource(R.string.fab_no_channel_body)) },
+                confirmButton = {
+                    Button(onClick = { showNoChannelDialog = false; onAuthorize() }) {
+                        Text(stringResource(R.string.fab_go_auth))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNoChannelDialog = false }) {
+                        Text(stringResource(R.string.close))
+                    }
+                },
+            )
+        }
+        forceStopTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { forceStopTarget = null },
+                title = { Text(stringResource(R.string.force_stop_confirm_title, target.app.label)) },
+                text = { Text(stringResource(R.string.force_stop_confirm_body)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        forceStopTarget = null
+                        onForceStop(target)
+                    }) { Text(stringResource(R.string.force_stop_confirm_action)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { forceStopTarget = null }) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoneGridRow(
+    row: List<Pair<AppEntry, ManagedEntry>>,
+    columns: Int,
+    last: Boolean,
+    showTwoLines: Boolean,
+    reduceMotion: Boolean,
+    addedOrder: Map<String, Int>,
+    state: HeliumState,
+    onTap: (AppEntry, ManagedEntry) -> Unit,
+    onPinShortcut: (AppEntry) -> Unit,
+    onForceStopRequest: (AppEntry) -> Unit,
+) {
+    val shape = if (last) RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) else RoundedCornerShape(0.dp)
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, shape)
+            .padding(bottom = if (last) 18.dp else 18.dp),
+    ) {
+        row.forEach { (app, managed) ->
+            key(app.packageName) {
+                val badge = HomeStateReducer.selectCellBadge(
+                    entry = managed,
+                    globalMethod = state.freezeMethod,
+                    thawingPkg = state.thawingPkg,
+                    channelReady = state.channel.isReady(),
+                    autoFreeze = state.autoFreeze,
+                )
+                val desaturated = managed.frozen && managed.frozenBy == FreezeMethod.SUSPEND && !managed.thawed
+                Box(Modifier.weight(1f)) {
+                    GridApp(
+                        entry = app,
+                        managed = managed,
+                        badge = badge,
+                        desaturated = desaturated,
+                        newIndex = addedOrder[app.packageName],
+                        departing = false,
+                        showTwoLines = showTwoLines,
+                        reduceMotion = reduceMotion,
+                        onSettled = {},
+                        open = { onTap(app, managed) },
+                        protection = state.protection,
+                        onPinShortcut = { onPinShortcut(app) },
+                        onForceStopRequest = { onForceStopRequest(app) },
+                    )
+                }
+            }
+        }
+        if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
+    }
+}
+
+@Composable
+private fun ZoneHeader(
+    title: String,
+    count: Int,
+    methodBadge: String?,
+    subtitle: String,
+    empty: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = if (empty) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    Row(
+        Modifier.fillMaxWidth().height(40.dp)
+            .background(colors.surfaceContainerLow, shape)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.height(24.dp).weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMediumEmphasized)
+            Text(
+                count.toString(),
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = RobotoFlex),
+            )
+            if (methodBadge != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.secondaryContainer,
+                ) {
+                    Text(
+                        methodBadge,
+                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSecondaryContainer,
+                    )
+                }
+            }
+        }
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun CollapsedZoneNote(text: String) {
+    Box(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow,
+                RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CollapsedUnconfiguredFreezeNote(onSettings: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow,
+                RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.zone_freeze_unconfigured),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = onSettings) {
+            Text(stringResource(R.string.zone_go_settings))
         }
     }
 }
@@ -210,10 +481,11 @@ private fun HomeMenuItem(label: Int, icon: androidx.compose.ui.graphics.vector.I
 @Composable
 private fun HomeAlertSlot(
     alert: HomeAlert?,
-    framework: FrameworkStatus,
+    state: HeliumState,
     manage: () -> Unit,
     reload: () -> Unit,
     steps: () -> Unit,
+    settings: () -> Unit,
 ) {
     VisibilityTransition(
         alert != null,
@@ -224,7 +496,7 @@ private fun HomeAlertSlot(
     ) {
         var displayedAlert by remember { mutableStateOf(alert) }
         SideEffect { if (alert != null) displayedAlert = alert }
-        displayedAlert?.let { HomeAlertCard(it, alert == null, framework, manage, reload, steps) }
+        displayedAlert?.let { HomeAlertCard(it, alert == null, state, manage, reload, steps, settings) }
     }
 }
 
@@ -243,58 +515,20 @@ private fun coroutineMotionDisabled(): Boolean {
 }
 
 @Composable
-private fun GridHeader(count: Int, highlight: Boolean, unconfirmed: Boolean, local: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(stringResource(R.string.home_group), style = MaterialTheme.typography.titleMediumEmphasized)
-        Spacer(Modifier.width(8.dp))
-        val countText = java.text.NumberFormat.getIntegerInstance().format(count.toLong())
-        Row(Modifier.semantics { contentDescription = countText }.clip(RoundedCornerShape(0.dp))) {
-            countText.forEachIndexed { index, digit ->
-                key(index) {
-                    AnimatedContent(
-                        targetState = digit,
-                        transitionSpec = {
-                            if (highlight) {
-                                slideInVertically(expressiveMotion.defaultSpatialSpec()) { it } togetherWith
-                                    slideOutVertically(expressiveMotion.defaultSpatialSpec()) { -it }
-                            } else EnterTransition.None togetherWith ExitTransition.None
-                        },
-                        label = "Hidden count digit",
-                    ) {
-                        Text("$it", color = if (highlight) colors.primary else colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = RobotoFlex))
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        if (unconfirmed || local) {
-            Text(
-                stringResource(if (unconfirmed) R.string.home_last_confirmed else R.string.home_local),
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            Spacer(Modifier.weight(1f))
-            Text(stringResource(R.string.home_tap), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
 private fun GridApp(
     entry: AppEntry,
+    managed: ManagedEntry,
+    badge: CellBadge,
+    desaturated: Boolean,
     newIndex: Int?,
     departing: Boolean,
     showTwoLines: Boolean,
     reduceMotion: Boolean,
     onSettled: () -> Unit,
     open: () -> Unit,
+    protection: com.hai.helium.managed.ProtectedPackages.ProtectionSnapshot,
+    onPinShortcut: () -> Unit,
+    onForceStopRequest: () -> Unit,
 ) {
     val travel = remember(newIndex) { Animatable(if (newIndex != null && !reduceMotion) 1f else 0f) }
     val morph = remember(newIndex) { Animatable(if (newIndex != null && !reduceMotion) 0f else 1f) }
@@ -322,21 +556,39 @@ private fun GridApp(
         }
     }
     val label = stringResource(R.string.home_open_app, entry.app.label)
-    val canOpen = !departing && (newIndex == null || reduceMotion || travel.value == 0f)
+    val pinLabel = stringResource(R.string.long_press_add_shortcut)
+    val forceStopLabel = stringResource(R.string.long_press_force_stop)
+    val protectedReason = stringResource(R.string.long_press_force_stop_protected)
+    val menuState = remember(entry.packageName, entry.app.type, protection, protectedReason) {
+        LongPressActions.menuState(entry.packageName, entry.app.type == AppType.SYSTEM, protection, protectedReason)
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    val canOpen = !departing && badge != CellBadge.THAWING && (newIndex == null || reduceMotion || travel.value == 0f)
+    Box {
     Column(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .testTag("open_${entry.packageName}")
             .clearAndSetSemantics {
                 contentDescription = label
                 role = Role.Button
-                if (canOpen) onClick { open(); true } else disabled()
+                if (canOpen) {
+                    onClick { open(); true }
+                    onLongClick { menuOpen = true; true }
+                } else {
+                    disabled()
+                }
+                customActions = buildList {
+                    add(CustomAccessibilityAction(pinLabel) { onPinShortcut(); true })
+                    if (menuState.canForceStop) {
+                        add(CustomAccessibilityAction(forceStopLabel) { onForceStopRequest(); true })
+                    }
+                }
             }
             .combinedClickable(
                 enabled = canOpen,
                 role = Role.Button,
-                // Consume a long press so its release does not launch the app.
-                onLongClick = {},
-                hapticFeedbackEnabled = false,
+                onLongClick = { menuOpen = true },
+                hapticFeedbackEnabled = true,
                 onClick = open,
             )
             .graphicsLayer { alpha = opacity.value },
@@ -349,37 +601,163 @@ private fun GridApp(
                     alpha = if (drawing) 1f else 0f
                 },
         ) {
-            val color = MaterialTheme.colorScheme.tertiary
-            if (morph.value < 1f) {
-                val morphFraction = morph.value.coerceIn(0f, 1f)
-                val ballShape = iconMorph?.let { morphShape(it, morphFraction) }
-                    ?: RoundedCornerShape((28 * (1f - morphFraction)).dp)
-                Box(Modifier.matchParentSize().graphicsLayer { alpha = 1f - morph.value.coerceIn(0f, 1f) }) {
-                    Box(Modifier.matchParentSize().background(color, ballShape))
-                    androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
-                        val center = size.width / 2
-                        drawLine(color, Offset(center, size.height * .9f), Offset(center - 3, size.height + 10), 2.dp.toPx())
-                    }
+            val grayFilter = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) }
+            val iconMod = if (desaturated) Modifier.matchParentSize().alpha(0.7f) else Modifier.matchParentSize()
+            AppIcon(entry, iconMod)
+            if (desaturated) {
+                Box(Modifier.matchParentSize()) {
+                    // Desaturation overlay indicator via alpha above; full bitmap filter handled if needed
                 }
-                AppIcon(entry, Modifier.matchParentSize().clip(ballShape).graphicsLayer { alpha = morph.value.coerceIn(0f, 1f) })
-            } else {
-                AppIcon(entry, Modifier.matchParentSize())
+            }
+            // 右上 16dp 收纳标记（在图标范围内）
+            if (managed.iconHidden && managed.frozen) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(16.dp)
+                        .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Symbol.EyeOff,
+                        null,
+                        Modifier.size(10.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+            // 右下 18dp 状态徽记（在图标范围内）
+            if (badge != CellBadge.NONE) {
+                CellStatusBadge(badge, Modifier.align(Alignment.BottomEnd))
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             entry.app.label,
-            Modifier.padding(horizontal = 2.dp).graphicsLayer { alpha = morph.value.coerceIn(0f, 1f) }
+            Modifier.widthIn(max = 84.dp).padding(horizontal = 2.dp)
+                .graphicsLayer { alpha = morph.value.coerceIn(0f, 1f) }
                 .clearAndSetSemantics { },
             textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
             maxLines = if (showTwoLines) 2 else 1, overflow = TextOverflow.Ellipsis,
         )
     }
+    DropdownMenu(
+        expanded = menuOpen,
+        onDismissRequest = { menuOpen = false },
+    ) {
+        DropdownMenuItem(
+            text = { Text(pinLabel) },
+            onClick = {
+                menuOpen = false
+                onPinShortcut()
+            },
+        )
+        DropdownMenuItem(
+            text = {
+                Column {
+                    Text(forceStopLabel)
+                    menuState.forceStopDisabledReason?.let { reason ->
+                        Text(
+                            reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            enabled = menuState.canForceStop,
+            onClick = {
+                menuOpen = false
+                onForceStopRequest()
+            },
+        )
+    }
+    }
+}
+
+@Composable
+private fun CellStatusBadge(badge: CellBadge, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    when (badge) {
+        CellBadge.THAWING -> {
+            Box(
+                modifier.size(18.dp).background(colors.primaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+            }
+        }
+        else -> {
+            val (bg, fg, icon) = when (badge) {
+                CellBadge.FROZEN -> Triple(colors.primaryContainer, colors.onPrimaryContainer, Symbol.Snowflake)
+                CellBadge.MISMATCH -> Triple(colors.tertiaryContainer, colors.onTertiaryContainer, Symbol.SwapHoriz)
+                CellBadge.THAWED -> Triple(colors.surfaceContainerHighest, colors.onSurfaceVariant, Symbol.Lock)
+                CellBadge.AUTO_FREEZE_PENDING -> Triple(colors.secondaryContainer, colors.onSecondaryContainer, Symbol.Schedule)
+                CellBadge.UNKNOWN, CellBadge.CHANNEL_UNAVAILABLE -> Triple(colors.errorContainer, colors.onErrorContainer, Symbol.Alert)
+                CellBadge.EXTERNALLY_THAWED -> Triple(colors.tertiaryContainer, colors.onTertiaryContainer, Symbol.SyncProblem)
+                else -> Triple(colors.surfaceContainerHighest, colors.onSurfaceVariant, Symbol.Info)
+            }
+            Box(
+                modifier.size(18.dp).background(bg, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, Modifier.size(11.dp), tint = fg)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OneClickFab(
+    fabState: FabState,
+    onClick: () -> Unit,
+) {
+    val label = stringResource(R.string.fab_freeze_all)
+    val enabled = fabState is FabState.Enabled || fabState is FabState.ClickableNoChannel
+    val badgeCount = (fabState as? FabState.Enabled)?.count ?: 0
+    val colors = MaterialTheme.colorScheme
+    val tooltipState = rememberTooltipState()
+    val scope = rememberCoroutineScope()
+
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = tooltipState,
+    ) {
+        Box(Modifier.testTag("one_click_fab")) {
+            FloatingActionButton(
+                onClick = { if (enabled) onClick() },
+                containerColor = if (enabled) colors.primaryContainer else colors.surfaceContainerHighest,
+                contentColor = if (enabled) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                elevation = if (enabled) FloatingActionButtonDefaults.elevation() else FloatingActionButtonDefaults.loweredElevation(0.dp),
+                modifier = Modifier.size(56.dp)
+                    .semantics {
+                        contentDescription = label
+                        if (!enabled) disabled()
+                    }
+                    .onFocusChanged {
+                        if (it.isFocused) scope.launch { tooltipState.show() } else tooltipState.dismiss()
+                    },
+            ) {
+                if (fabState is FabState.DisabledBusy) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Symbol.Snowflake, label, Modifier.size(24.dp))
+                }
+            }
+            if (badgeCount > 0) {
+                Badge(
+                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp),
+                    containerColor = colors.error,
+                    contentColor = colors.onError,
+                ) {
+                    Text(badgeCount.toString())
+                }
+            }
+        }
+    }
 }
 
 private fun iconMaskMorph(entry: AppEntry): Morph? = runCatching {
-    val icon = entry.icon?.constantState?.newDrawable() as? AdaptiveIconDrawable
-        ?: return null
+    val icon = entry.icon?.constantState?.newDrawable() as? AdaptiveIconDrawable ?: return null
     val bounds = 1000
     icon.setBounds(0, 0, bounds, bounds)
     val samples = icon.iconMask.approximate(2f)
@@ -395,35 +773,6 @@ private fun morphShape(morph: Morph, progress: Float): Shape = GenericShape { si
     val outline = path.asComposePath()
     outline.translate(size.center - outline.getBounds().center)
     addPath(outline)
-}
-
-@Composable
-private fun ManageFab(onClick: () -> Unit, modifier: Modifier) {
-    val tooltipState = rememberTooltipState()
-    val scope = rememberCoroutineScope()
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    val radius by animateDpAsState(
-        if (pressed) 12.dp else 16.dp, expressiveMotion.fastSpatialSpec(), label = "Manage button corner",
-    )
-    val label = stringResource(R.string.manage_title)
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = tooltipState,
-    ) {
-        FloatingActionButton(
-            onClick = onClick, interactionSource = interactions,
-            shape = RoundedCornerShape(radius),
-            modifier = modifier.size(56.dp).testTag("manage_fab")
-                .onFocusChanged {
-                    if (it.isFocused) scope.launch { tooltipState.show() }
-                    else tooltipState.dismiss()
-                },
-        ) {
-            Icon(Symbol.Edit, label, Modifier.size(24.dp))
-        }
-    }
 }
 
 @Composable
@@ -455,30 +804,80 @@ private fun HomeEmpty(manage: () -> Unit) {
 private fun HomeAlertCard(
     alert: HomeAlert,
     resolving: Boolean,
-    framework: FrameworkStatus,
+    state: HeliumState,
     manage: () -> Unit,
     reload: () -> Unit,
     steps: () -> Unit,
+    settings: () -> Unit,
 ) {
-    val (title, body, action) = when (alert) {
-        HomeAlert.UNCONFIRMED -> Triple(R.string.alert_unconfirmed, R.string.alert_unconfirmed_body, R.string.alert_unconfirmed_action)
-        HomeAlert.DISCONNECTED -> Triple(R.string.alert_disconnected, R.string.alert_disconnected_body, R.string.see_enable_steps)
-        HomeAlert.READ_FAILURE -> Triple(R.string.alert_read_failed, R.string.alert_read_failed_body, R.string.reload)
-        HomeAlert.SCOPE -> Triple(R.string.alert_scope, when {
-            framework.missingScopeCount == 2 -> R.string.alert_scope_both
-            framework.systemMissing -> R.string.alert_scope_system
-            else -> R.string.alert_scope_desktop
-        }, R.string.see_steps)
-        HomeAlert.INJECTION -> Triple(R.string.alert_injection, R.string.alert_injection_body, R.string.see_steps)
+    val titleText: String
+    val bodyText: String
+    val actionText: String
+    val onAction: () -> Unit
+    when (alert) {
+        HomeAlert.UNCONFIRMED -> {
+            titleText = stringResource(R.string.alert_unconfirmed)
+            bodyText = stringResource(R.string.alert_unconfirmed_body)
+            actionText = stringResource(R.string.alert_unconfirmed_action)
+            onAction = manage
+        }
+        HomeAlert.APP_STATE_UNKNOWN -> {
+            titleText = stringResource(R.string.alert_app_unknown)
+            bodyText = stringResource(R.string.alert_app_unknown_body, state.unknownCount)
+            actionText = stringResource(R.string.reload)
+            onAction = reload
+        }
+        HomeAlert.CANNOT_THAW -> {
+            titleText = stringResource(R.string.alert_cannot_thaw, state.cannotThawCount)
+            bodyText = stringResource(R.string.alert_cannot_thaw_body, state.cannotThawCount)
+            actionText = stringResource(R.string.zone_go_settings)
+            onAction = settings
+        }
+        HomeAlert.METHOD_UNAVAILABLE -> {
+            titleText = stringResource(R.string.settings_freeze_method)
+            bodyText = stringResource(R.string.channel_cap_adb_note)
+            actionText = stringResource(R.string.zone_go_settings)
+            onAction = settings
+        }
+        HomeAlert.DISCONNECTED -> {
+            titleText = stringResource(R.string.alert_disconnected)
+            bodyText = stringResource(R.string.alert_disconnected_body)
+            actionText = stringResource(R.string.see_enable_steps)
+            onAction = steps
+        }
+        HomeAlert.READ_FAILURE -> {
+            titleText = stringResource(R.string.alert_read_failed)
+            bodyText = stringResource(R.string.alert_read_failed_body)
+            actionText = stringResource(R.string.reload)
+            onAction = reload
+        }
+        HomeAlert.SCOPE -> {
+            titleText = stringResource(R.string.alert_scope, 1)
+            bodyText = stringResource(R.string.alert_scope_system)
+            actionText = stringResource(R.string.see_steps)
+            onAction = steps
+        }
+        HomeAlert.AUTO_FREEZE_FAILED -> {
+            titleText = stringResource(R.string.alert_auto_freeze_failed)
+            bodyText = stringResource(R.string.alert_auto_freeze_failed_body, state.autoFreezeFailedCount)
+            actionText = stringResource(R.string.zone_go_settings)
+            onAction = settings
+        }
+        else -> {
+            titleText = stringResource(R.string.alert_injection)
+            bodyText = stringResource(R.string.alert_injection_body)
+            actionText = stringResource(R.string.see_steps)
+            onAction = steps
+        }
     }
-    val error = alert == HomeAlert.UNCONFIRMED
+    val error = alert == HomeAlert.UNCONFIRMED || alert == HomeAlert.APP_STATE_UNKNOWN || alert == HomeAlert.CANNOT_THAW
     val colors = MaterialTheme.colorScheme
     val glyph = when (alert) {
         HomeAlert.UNCONFIRMED -> Symbol.Help
         HomeAlert.DISCONNECTED -> Symbol.LinkOff
         HomeAlert.READ_FAILURE -> Symbol.Refresh
-        HomeAlert.SCOPE -> Symbol.Alert
         HomeAlert.INJECTION -> Symbol.Bolt
+        else -> Symbol.Alert
     }
     val badge = remember { Animatable(0f) }
     LaunchedEffect(error, resolving) {
@@ -490,9 +889,7 @@ private fun HomeAlertCard(
     }
     val incoming = remember { Morph(MaterialShapes.Cookie9Sided, MaterialShapes.Clover4Leaf) }
     val critical = remember { Morph(MaterialShapes.Clover4Leaf, MaterialShapes.SoftBurst) }
-    val shape = if (badge.value <= 1f) morphShape(incoming, badge.value) else {
-        morphShape(critical, badge.value - 1f)
-    }
+    val shape = if (badge.value <= 1f) morphShape(incoming, badge.value) else morphShape(critical, badge.value - 1f)
     Surface(
         modifier = Modifier.padding(bottom = 12.dp).fillMaxWidth().testTag("home_alert")
             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -508,32 +905,34 @@ private fun HomeAlertCard(
                     Icon(glyph, null, Modifier.size(20.dp), tint = if (error) colors.onError else colors.onTertiary)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        if (alert == HomeAlert.SCOPE) stringResource(title, framework.missingScopeCount) else stringResource(title),
-                        style = MaterialTheme.typography.titleMediumEmphasized,
-                    )
-                    Text(stringResource(body), style = MaterialTheme.typography.bodySmall)
+                    Text(titleText, style = MaterialTheme.typography.titleMediumEmphasized)
+                    Text(bodyText, style = MaterialTheme.typography.bodySmall)
                 }
             }
             Row(Modifier.padding(start = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
-                    onClick = when (alert) { HomeAlert.UNCONFIRMED -> manage; HomeAlert.READ_FAILURE -> reload; else -> steps },
+                    onClick = onAction,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (error) colors.error else colors.tertiary,
                         contentColor = if (error) colors.onError else colors.onTertiary,
                     ),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                 ) {
-                    Icon(if (error) Symbol.ArrowForward else if (alert == HomeAlert.READ_FAILURE) Symbol.Refresh else Symbol.Checklist,
-                        null, Modifier.size(18.dp))
+                    Icon(Symbol.ArrowForward, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text(stringResource(action))
-                }
-                if (error) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.alert_unconfirmed_followup), style = MaterialTheme.typography.bodySmall)
+                    Text(actionText)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun VisibilityTransition(
+    visible: Boolean,
+    enter: EnterTransition,
+    exit: ExitTransition,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(visible = visible, enter = enter, exit = exit) { content() }
 }

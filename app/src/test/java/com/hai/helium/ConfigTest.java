@@ -81,7 +81,7 @@ public class ConfigTest {
         assertEquals("hidden_packages", Config.KEY_HIDDEN_PACKAGES);
         assertEquals("schema_version", Config.KEY_SCHEMA_VERSION);
         assertEquals(1, Config.SCHEMA_VERSION);
-        // 默认目标桌面是"待真机确认的假设"，这里只锁定值本身，避免被无意改动。
+        // 默认目标桌面不再作为作用域条目，仅用于识别/保护 HyperOS 桌面与刷新通知目标。
         assertEquals("com.miui.home", Config.DEFAULT_TARGET_LAUNCHER);
         assertFalse(Config.DEFAULT_TARGET_LAUNCHER.isEmpty());
     }

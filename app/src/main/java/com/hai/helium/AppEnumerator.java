@@ -37,7 +37,8 @@ public final class AppEnumerator {
 
         List<ResolveInfo> resolved;
         try {
-            resolved = packageManager.queryIntentActivities(launcherIntent, 0);
+            resolved = packageManager.queryIntentActivities(launcherIntent,
+                    PackageManager.MATCH_DISABLED_COMPONENTS);
         } catch (Throwable failure) {
             return new ArrayList<>();
         }

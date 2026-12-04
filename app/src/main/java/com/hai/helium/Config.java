@@ -35,9 +35,8 @@ public final class Config {
     /**
      * 默认目标桌面包名。
      *
-     * <p><b>证据说明</b>：该包名作为小米 / HyperOS 桌面的标识，来自公开通用认知与既有社区资料，
-     * <b>本机无 HyperOS 真机可验证</b>，因此这是一个<b>待真机确认的假设</b>，不是已验证事实。
-     * 实现上必须保持可配置（见 {@code scope.list} 与 README），真机确认后可直接修正。
+     * <p>不再作为 LSPosed 作用域条目（作用域仅保留 {@code system}），
+     * 仅用于识别与保护 HyperOS 桌面以及发送刷新通知目标。
      */
     public static final String DEFAULT_TARGET_LAUNCHER = "com.miui.home";
 

@@ -16,8 +16,30 @@ android {
     }
 
     buildFeatures {
+        aidl true
         buildConfig true
         compose true
+    }
+
+    // 正式签名：仅在 -PheliumReleaseSigning=true 时启用，凭据读自仓库外的 properties 文件
+    // （默认 ~/.android/helium-release.properties，可用 -PheliumReleaseProps=<路径> 覆盖）。
+    def useReleaseSigning = project.findProperty('heliumReleaseSigning') == 'true'
+    def releasePropsFile = file(project.findProperty('heliumReleaseProps') ?:
+            "${System.getProperty('user.home')}/.android/helium-release.properties")
+    if (useReleaseSigning) {
+        if (!releasePropsFile.exists()) {
+            throw new GradleException("未找到正式签名配置：${releasePropsFile}")
+        }
+        def releaseProps = new Properties()
+        releasePropsFile.withInputStream { releaseProps.load(it) }
+        signingConfigs {
+            heliumRelease {
+                storeFile file(releaseProps['storeFile'])
+                storePassword releaseProps['storePassword']
+                keyAlias releaseProps['keyAlias']
+                keyPassword releaseProps['keyPassword']
+            }
+        }
     }
 
     buildTypes {
@@ -27,9 +49,8 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
-            // 与既有项目保持一致：release 使用 debug 签名，便于本地安装验证。
-            // 注意：这不是正式发布签名。
-            signingConfig signingConfigs.debug
+            // 默认仍用 debug 签名（模拟器覆盖安装验证）；正式包加 -PheliumReleaseSigning=true。
+            signingConfig useReleaseSigning ? signingConfigs.heliumRelease : signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -53,6 +74,11 @@ dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
     // 模块设置 App 侧：连接框架服务所需。
     implementation 'io.github.libxposed:service:102.0.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+    implementation 'com.github.topjohnwu.libsu:core:6.0.0'
+    implementation 'androidx.biometric:biometric:1.1.0'
 
     testImplementation 'junit:junit:4.13.2'
 }

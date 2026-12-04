@@ -17,3 +17,21 @@
 # The desktop and system_server reflection targets (LauncherApps, ActivityThread,
 # LauncherAppsService, and related types/members) are supplied by the OS.
 # They are outside this APK's shrinker inputs. The libxposed API is compileOnly.
+
+# Shizuku UserService & AIDL IPC (P3)
+-keep class com.hai.helium.exec.IPrivilegedService { *; }
+-keep class com.hai.helium.exec.IPrivilegedService$Stub { *; }
+-keep class com.hai.helium.exec.PrivRequest { *; }
+-keep class com.hai.helium.exec.PrivResult { *; }
+
+# P8 自动冻结前台服务与开机广播接收器
+-keep class com.hai.helium.restore.RefreezeService { *; }
+-keep class com.hai.helium.restore.BootReceiver { *; }
+# P9 桌面快捷方式跳板
+-keep class com.hai.helium.shortcut.TrampolineActivity { *; }
+-keep class com.hai.helium.exec.PackageStateData { *; }
+-keep class com.hai.helium.exec.PrivilegedService {
+    public <init>(android.content.Context);
+    public <init>();
+    public *;
+}
