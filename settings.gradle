@@ -22,4 +22,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "Helium"
 include(":app")
-include(":testtarget")
+if (file("testtarget/build.gradle").exists()) {
+    include(":testtarget")
+}

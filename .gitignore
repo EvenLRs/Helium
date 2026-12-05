@@ -29,3 +29,5 @@ captures/
 README.md
 CLAUDE.md
 .claude/
+/specs/
+/testtarget/
