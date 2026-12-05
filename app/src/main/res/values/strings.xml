@@ -251,6 +251,12 @@
     <string name="missing_clear_all">Clear all</string>
     <string name="missing_will_clear">Will clear</string>
     <string name="missing_badge">Not installed</string>
+    <string name="refreeze_all_failed">Failed to freeze %1$d app(s)</string>
+    <string name="manage_search_empty">No apps match “%1$s”</string>
+    <string name="manage_search_empty_permission">In system Settings → Apps → Helium → Permissions, make sure “Get installed apps” is allowed</string>
+    <string name="manage_search_empty_hma">If Hide My Applist (HMA) or a similar module is active, make sure it isn’t hiding this app from Helium</string>
+    <string name="manage_search_empty_reload_hint">After allowing it, come back here or tap the button below to reload</string>
+    <string name="manage_reload_apps">Reload app list</string>
     <string name="changes_summary_add">Add +%1$d</string>
     <string name="changes_summary_remove">Remove −%1$d</string>
     <string name="changes_summary_clear">Clear %1$d</string>

@@ -165,7 +165,7 @@ class ManageExplicitRefreezeTest {
         assertFalse(updated.thawed)
         assertEquals(1, updated.origEnabledRaw) // resampled from 1, not old 0
 
-        // Still excluded from batch one-click freeze (PendingFreeze)
+        // 已重新冻结为 FROZEN，不再待冻结。
         val view = ManagedView.build(HiddenSet(), store.load(), emptySet())
         assertTrue(PendingFreeze.compute(view).isEmpty())
     }

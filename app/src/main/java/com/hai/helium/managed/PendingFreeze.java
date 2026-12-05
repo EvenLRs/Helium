@@ -4,15 +4,16 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * Q15a 一键冻结待冻结集合计算（纯逻辑）。
- *
- * <p>只包含冻结区中「在氦里临时解冻（{@code entry.frozen && entry.thawed}）」的应用；
- * 不包括 {@code UNKNOWN}、外部解冻（{@code EXTERNALLY_THAWED}）与 {@code missing} 条目。
- */
+/** 005：冻结区中氦临时解冻或被外部解冻的待冻结条目。 */
 public final class PendingFreeze {
 
     private PendingFreeze() {
+    }
+
+    /** 是否仍需冻结。条目是否存在于当前用户由调用方判断。 */
+    public static boolean isPending(ManagedEntry entry) {
+        return entry != null && entry.frozen && entry.applied != AppliedState.UNKNOWN
+                && (entry.thawed || entry.applied == AppliedState.EXTERNALLY_THAWED);
     }
 
     public static List<ManagedEntry> compute(ManagedView view) {
@@ -28,11 +29,7 @@ public final class PendingFreeze {
         }
         List<ManagedEntry> result = new ArrayList<>();
         for (ManagedEntry entry : activeEntries) {
-            if (entry != null
-                    && entry.frozen
-                    && entry.thawed
-                    && entry.applied != AppliedState.UNKNOWN
-                    && entry.applied != AppliedState.EXTERNALLY_THAWED) {
+            if (isPending(entry)) {
                 result.add(entry);
             }
         }

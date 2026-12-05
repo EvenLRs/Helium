@@ -35,11 +35,11 @@ import com.hai.helium.exec.ExecResult;
 import com.hai.helium.exec.Operation;
 import com.hai.helium.exec.PackageStateData;
 import com.hai.helium.exec.PrivilegedExecutor;
-import com.hai.helium.managed.AppliedState;
 import com.hai.helium.managed.ChannelId;
 import com.hai.helium.managed.FreezeMethod;
 import com.hai.helium.managed.ManagedEntry;
 import com.hai.helium.managed.ManagedStore;
+import com.hai.helium.managed.PendingFreeze;
 import com.hai.helium.managed.ProtectedPackages;
 import com.hai.helium.managed.SettingsStore;
 import com.hai.helium.platform.AppStateReader;
@@ -778,16 +778,13 @@ public final class RefreezeService extends Service {
                         ManagedStore.Snapshot snap = coordinator.loadStore();
                         ManagedEntry latestEntry = snap.entries.get(pkg);
                         ManagedStore.PendingRecord pendingRec = AutoFreezeScheduler.findPending(snap.pending, pkg);
-                        if (latestEntry == null
-                                || !latestEntry.frozen
-                                || latestEntry.applied == AppliedState.EXTERNALLY_THAWED
-                                || latestEntry.applied == AppliedState.UNKNOWN
+                        if (!PendingFreeze.isPending(latestEntry)
                                 || pendingRec == null
                                 || (capturedPendingId != null && !capturedPendingId.equals(pendingRec.pendingId))) {
                             return ActionResult.of(ActionStatus.TARGET_MISSING, pkg, method,
                                     "Managed entry missing or expired");
                         }
-                        FreezeMethod effectiveMethod = latestEntry.frozenBy != null ? latestEntry.frozenBy : method;
+                        FreezeMethod effectiveMethod = AutoFreezeScheduler.methodFor(latestEntry, method);
                         ProtectedPackages.ProtectionSnapshot prot = protectionSupplier.get();
                         if (isDestroyedSupplier != null && isDestroyedSupplier.getAsBoolean()) {
                             return null;

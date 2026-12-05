@@ -3,15 +3,16 @@ package com.hai.helium;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.LauncherActivityInfo;
+import android.content.pm.LauncherApps;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.os.Process;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,70 +36,64 @@ public final class AppEnumerator {
         PackageManager packageManager = context.getPackageManager();
         Intent launcherIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
 
-        List<ResolveInfo> resolved;
-        try {
-            resolved = packageManager.queryIntentActivities(launcherIntent,
-                    PackageManager.MATCH_DISABLED_COMPONENTS);
-        } catch (Throwable failure) {
-            return new ArrayList<>();
-        }
-        if (resolved == null) {
-            return new ArrayList<>();
-        }
-
-        Map<String, List<String>> componentsByPackage = new LinkedHashMap<>();
-        Map<String, String> labelByPackage = new HashMap<>();
         Map<String, ApplicationInfo> infoByPackage = new HashMap<>();
-
-        for (ResolveInfo info : resolved) {
-            if (info == null || info.activityInfo == null) {
-                continue;
+        List<LaunchableAppMerger.Entry> fromPm = new ArrayList<>();
+        List<LaunchableAppMerger.Entry> fromLauncherApps = new ArrayList<>();
+        try {
+            List<ResolveInfo> resolved = packageManager.queryIntentActivities(launcherIntent,
+                    PackageManager.MATCH_DISABLED_COMPONENTS
+                            | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS);
+            if (resolved != null) {
+                for (ResolveInfo info : resolved) {
+                    if (info == null || info.activityInfo == null) {
+                        continue;
+                    }
+                    String pkg = info.activityInfo.packageName;
+                    CharSequence label = null;
+                    try {
+                        label = info.loadLabel(packageManager);
+                    } catch (RuntimeException ignored) {
+                        // The other source may supply the label.
+                    }
+                    fromPm.add(new LaunchableAppMerger.Entry(pkg, info.activityInfo.name,
+                            label == null ? null : label.toString()));
+                    infoByPackage.putIfAbsent(pkg, info.activityInfo.applicationInfo);
+                }
             }
-            String pkg = info.activityInfo.packageName;
-            if (pkg == null || info.activityInfo.name == null) {
-                continue;
-            }
-            String component = pkg + "/" + info.activityInfo.name;
-
-            List<String> components = componentsByPackage.get(pkg);
-            if (components == null) {
-                components = new ArrayList<>();
-                componentsByPackage.put(pkg, components);
-            }
-            if (!components.contains(component)) {
-                components.add(component);
-            }
-
-            CharSequence label;
-            try {
-                label = info.loadLabel(packageManager);
-            } catch (Throwable failure) {
-                label = null;
-            }
-            labelByPackage.put(pkg, label == null ? pkg : label.toString());
-
-            infoByPackage.put(pkg, info.activityInfo.applicationInfo);
+        } catch (RuntimeException ignored) {
+            // LauncherApps can still provide results when PackageManager is unavailable.
         }
 
-        List<LaunchableApp> apps = new ArrayList<>(componentsByPackage.size());
-        for (Map.Entry<String, List<String>> entry : componentsByPackage.entrySet()) {
-            String pkg = entry.getKey();
-            apps.add(new LaunchableApp(
-                    pkg,
-                    labelByPackage.get(pkg),
-                    entry.getValue(),
-                    null,
-                    classify(packageManager, pkg, infoByPackage.get(pkg))
-            ));
+        try {
+            LauncherApps launcherApps = context.getSystemService(LauncherApps.class);
+            List<LauncherActivityInfo> activities = launcherApps == null ? null
+                    : launcherApps.getActivityList(null, Process.myUserHandle());
+            if (activities != null) {
+                for (LauncherActivityInfo info : activities) {
+                    if (info == null || info.getComponentName() == null) {
+                        continue;
+                    }
+                    String pkg = info.getComponentName().getPackageName();
+                    CharSequence label = null;
+                    try {
+                        label = info.getLabel();
+                    } catch (RuntimeException ignored) {
+                        // Fall back to the package name if both sources lack a label.
+                    }
+                    fromLauncherApps.add(new LaunchableAppMerger.Entry(
+                            pkg, info.getComponentName().getClassName(), label == null ? null : label.toString()));
+                    infoByPackage.putIfAbsent(pkg, info.getApplicationInfo());
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Keep PackageManager results if LauncherApps is unavailable.
         }
 
-        Collections.sort(apps, new Comparator<LaunchableApp>() {
-            @Override
-            public int compare(LaunchableApp left, LaunchableApp right) {
-                int byLabel = left.label.compareToIgnoreCase(right.label);
-                return byLabel != 0 ? byLabel : left.packageName.compareTo(right.packageName);
-            }
-        });
+        List<LaunchableApp> apps = new ArrayList<>();
+        for (LaunchableAppMerger.Merged app : LaunchableAppMerger.merge(fromPm, fromLauncherApps)) {
+            apps.add(new LaunchableApp(app.pkg, app.label, app.components, null,
+                    classify(packageManager, app.pkg, infoByPackage.get(app.pkg))));
+        }
         return apps;
     }
 

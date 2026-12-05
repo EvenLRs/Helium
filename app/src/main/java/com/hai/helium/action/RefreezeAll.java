@@ -13,9 +13,8 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 一键冻结用例（T4.6 / Q15a）：
- * 仅处理 {@link PendingFreeze#compute(ManagedView)} 返回的已临时解冻应用，
- * 使用当前全局方式，绝不触发 {@code ConfigStore.save}。
+ * 一键冻结纳入氦临时解冻和被外部解冻的应用（005），使用当前全局方式。
+ * 冻结前在包锁内重读待办状态。HARD 保护不依赖系统应用分类。
  */
 public final class RefreezeAll {
 
@@ -55,15 +54,13 @@ public final class RefreezeAll {
         }
         List<ActionResult> results = new ArrayList<>(targets.size());
         for (ManagedEntry entry : targets) {
-            ActionResult res = engine.apply(
+            ActionResult res = engine.applyPending(
                     entry.packageName,
                     userId,
                     globalMethod,
                     forceStopOnFreeze,
-                    false,
                     protection,
-                    executor,
-                    entry);
+                    executor);
             results.add(res);
         }
         return new BatchOutcome(results);

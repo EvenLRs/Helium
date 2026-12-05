@@ -8,6 +8,7 @@ import com.hai.helium.managed.AppliedState;
 import com.hai.helium.managed.FreezeMethod;
 import com.hai.helium.managed.ManagedEntry;
 import com.hai.helium.managed.ManagedStore;
+import com.hai.helium.managed.PendingFreeze;
 import com.hai.helium.managed.ProtectedPackages;
 import com.hai.helium.platform.AppStateReader;
 import com.hai.helium.platform.PackageState;
@@ -43,6 +44,26 @@ public final class FreezeEngine {
     /**
      * 施加冻结。
      */
+    ActionResult applyPending(String pkg,
+                              int userId,
+                              FreezeMethod method,
+                              boolean forceStopOnFreeze,
+                              ProtectedPackages.ProtectionSnapshot protection,
+                              PrivilegedExecutor executor) {
+        synchronized (coordinator.lockForPackage(pkg)) {
+            ManagedEntry latest = coordinator.loadStore().entries.get(pkg);
+            if (latest == null || !latest.frozen) {
+                return ActionResult.of(ActionStatus.TARGET_MISSING, pkg, method, "No longer managed");
+            }
+            if (!PendingFreeze.isPending(latest)) {
+                ActionStatus status = latest.applied == AppliedState.FROZEN
+                        ? ActionStatus.ALREADY_IN_STATE : ActionStatus.UNKNOWN;
+                return ActionResult.of(status, pkg, method, "No longer pending");
+            }
+            return apply(pkg, userId, method, forceStopOnFreeze, false, protection, executor, latest);
+        }
+    }
+
     public ActionResult apply(String pkg,
                               int userId,
                               FreezeMethod method,

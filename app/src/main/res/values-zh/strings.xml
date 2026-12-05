@@ -251,6 +251,12 @@
     <string name="missing_clear_all">全部清除</string>
     <string name="missing_will_clear">将清除</string>
     <string name="missing_badge">已不存在</string>
+    <string name="refreeze_all_failed">%1$d 个应用冻结失败</string>
+    <string name="manage_search_empty">没有找到「%1$s」</string>
+    <string name="manage_search_empty_permission">请到系统设置 → 应用 → 氦 → 权限，确认已允许「获取应用列表」</string>
+    <string name="manage_search_empty_hma">如果启用了「隐藏应用列表」(HMA) 等模块，请确认它没有对氦隐藏这个应用</string>
+    <string name="manage_search_empty_reload_hint">放行后回到这里，或点下方按钮重新读取</string>
+    <string name="manage_reload_apps">重新读取应用列表</string>
     <string name="changes_summary_add">加入 +%1$d</string>
     <string name="changes_summary_remove">移出 −%1$d</string>
     <string name="changes_summary_clear">清除 %1$d</string>

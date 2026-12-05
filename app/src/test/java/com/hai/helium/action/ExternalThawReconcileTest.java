@@ -139,7 +139,7 @@ public class ExternalThawReconcileTest {
     }
 
     @Test
-    public void excludesExternallyThawedFromFabPendingAndSwitchPlanAndDirectLaunchesWithoutUndo() throws Exception {
+    public void includesExternallyThawedInFabPendingButExcludesFromSwitchPlanAndDirectLaunchesWithoutUndo() throws Exception {
         ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "managed_v1.json"));
         ManagedEntry ext = ManagedEntry.builder("com.ext")
                 .frozen(true)
@@ -149,7 +149,9 @@ public class ExternalThawReconcileTest {
         store.commit(store.load().toBuilder().putEntry(ext).buildForCommit());
 
         ManagedView view = ManagedView.build(new HiddenSet(), store.load(), Collections.emptySet());
-        assertTrue(PendingFreeze.compute(view).isEmpty());
+        assertEquals(Collections.singletonList(ext.packageName),
+                PendingFreeze.compute(view).stream().map(entry -> entry.packageName)
+                        .collect(java.util.stream.Collectors.toList()));
 
         Capabilities caps = FakeExecutor.root().capabilities();
         SwitchFreezeMethod.Plan plan = SwitchFreezeMethod.plan(view, FreezeMethod.DISABLE, FreezeMethod.SUSPEND, caps);

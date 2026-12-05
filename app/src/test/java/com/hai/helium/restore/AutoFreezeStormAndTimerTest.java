@@ -904,7 +904,7 @@ public class AutoFreezeStormAndTimerTest {
         ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "managed_b1.json"));
         store.commit(store.load().toBuilder()
                 .putEntry(com.hai.helium.managed.ManagedEntry.builder("com.b1")
-                        .frozen(true).frozenBy(FreezeMethod.DISABLE).applied(AppliedState.FROZEN).build())
+                        .frozen(true).frozenBy(FreezeMethod.DISABLE).thawed(true).applied(AppliedState.THAWED).build())
                 .buildForCommit());
         SettingsStore settings = new SettingsStore(new FakeSharedPreferences());
         settings.setAutoFreeze(true);
@@ -955,7 +955,7 @@ public class AutoFreezeStormAndTimerTest {
         ManagedStore store2 = new ManagedStore(new File(tmp.getRoot(), "managed_b2.json"));
         store2.commit(store2.load().toBuilder()
                 .putEntry(com.hai.helium.managed.ManagedEntry.builder("com.b2")
-                        .frozen(true).frozenBy(FreezeMethod.DISABLE).applied(AppliedState.FROZEN).build())
+                        .frozen(true).frozenBy(FreezeMethod.DISABLE).thawed(true).applied(AppliedState.THAWED).build())
                 .buildForCommit());
         AutoFreezeScheduler sched2 = new AutoFreezeScheduler(
                 store2, settings, new PendingFreezeLedger(store2, settings), () -> 20_000L, null);
@@ -1001,7 +1001,7 @@ public class AutoFreezeStormAndTimerTest {
         ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "managed_b3.json"));
         store.commit(store.load().toBuilder()
                 .putEntry(com.hai.helium.managed.ManagedEntry.builder("com.b3")
-                        .frozen(true).frozenBy(FreezeMethod.DISABLE).applied(AppliedState.FROZEN).build())
+                        .frozen(true).frozenBy(FreezeMethod.DISABLE).thawed(true).applied(AppliedState.THAWED).build())
                 .buildForCommit());
         SettingsStore settings = new SettingsStore(new FakeSharedPreferences());
         settings.setAutoFreeze(true);
@@ -1047,7 +1047,7 @@ public class AutoFreezeStormAndTimerTest {
             ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "managed_b2a_" + phase + ".json"));
             store.commit(store.load().toBuilder()
                     .putEntry(com.hai.helium.managed.ManagedEntry.builder("com.b2a")
-                            .frozen(true).frozenBy(FreezeMethod.DISABLE).applied(AppliedState.FROZEN).build())
+                            .frozen(true).frozenBy(FreezeMethod.DISABLE).thawed(true).applied(AppliedState.THAWED).build())
                     .buildForCommit());
             SettingsStore settings = new SettingsStore(new FakeSharedPreferences());
             settings.setAutoFreeze(true);

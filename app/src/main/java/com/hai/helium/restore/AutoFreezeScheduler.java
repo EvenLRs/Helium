@@ -7,6 +7,7 @@ import com.hai.helium.managed.AppliedState;
 import com.hai.helium.managed.FreezeMethod;
 import com.hai.helium.managed.ManagedEntry;
 import com.hai.helium.managed.ManagedStore;
+import com.hai.helium.managed.PendingFreeze;
 import com.hai.helium.managed.SettingsStore;
 
 import java.io.IOException;
@@ -16,7 +17,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 自动冻结调度器（T8.1 / A-T07 / R07）：
+ * 自动冻结调度器（含外部解冻，005）（T8.1 / A-T07 / R07）：
  * <ul>
  *   <li>{@code autoFreeze == false} 时 {@link #register} 为纯空操作，零服务启动、零通道命令。</li>
  *   <li>R07：双维前台判断（{@link ForegroundKnowledge}），仅 {@code BACKGROUND ∧ NONE} 才冻结。</li>
@@ -273,9 +274,7 @@ public final class AutoFreezeScheduler {
         lastOverdueEvalKey.put(dedupTarget, effectiveKey);
 
         ManagedEntry entry = snap.entries.get(pkg);
-        if (entry == null || !entry.frozen
-                || entry.applied == AppliedState.EXTERNALLY_THAWED
-                || entry.applied == AppliedState.UNKNOWN) {
+        if (!PendingFreeze.isPending(entry)) {
             ledger.removeIfMatches(pkg, pendingRec.pendingId, capturedEpoch);
             stopIfEmpty();
             return AttemptOutcome.REMOVED_NOT_MANAGED;
@@ -300,7 +299,7 @@ public final class AutoFreezeScheduler {
                 || (!PendingFreezeLedger.isOverdue(recheckedBeforeRefreeze) && recheckedBeforeRefreeze.attempts < MAX_ATTEMPTS)) {
             return AttemptOutcome.SKIPPED_EPOCH_MISMATCH;
         }
-        FreezeMethod method = entry.frozenBy != null ? entry.frozenBy : settings.getFreezeMethod();
+        FreezeMethod method = methodFor(entry, settings.getFreezeMethod());
         if (method == null) {
             return AttemptOutcome.OVERDUE;
         }
@@ -328,6 +327,9 @@ public final class AutoFreezeScheduler {
             ledger.removeIfMatches(pkg, pendingRec.pendingId, capturedEpoch);
             stopIfEmpty();
             return AttemptOutcome.FROZEN;
+        }
+        if (removeIfNoLongerPending(res, pkg, pendingRec, capturedEpoch)) {
+            return AttemptOutcome.REMOVED_NOT_MANAGED;
         }
         if (res.status == ActionStatus.TARGET_MISSING) {
             ledger.removeIfMatches(pkg, pendingRec.pendingId, capturedEpoch);
@@ -466,9 +468,7 @@ public final class AutoFreezeScheduler {
             return AttemptOutcome.OVERDUE;
         }
         ManagedEntry entry = snap.entries.get(pkg);
-        if (entry == null || !entry.frozen
-                || entry.applied == AppliedState.EXTERNALLY_THAWED
-                || entry.applied == AppliedState.UNKNOWN) {
+        if (!PendingFreeze.isPending(entry)) {
             ledger.removeIfMatches(pkg, pendingRec.pendingId, capturedEpoch);
             stopIfEmpty();
             return AttemptOutcome.REMOVED_NOT_MANAGED;
@@ -499,7 +499,7 @@ public final class AutoFreezeScheduler {
                 || (pendingRec.pendingId != null && !pendingRec.pendingId.equals(recheckedBeforeRefreeze.pendingId))) {
             return AttemptOutcome.SKIPPED_EPOCH_MISMATCH;
         }
-        FreezeMethod method = entry.frozenBy != null ? entry.frozenBy : settings.getFreezeMethod();
+        FreezeMethod method = methodFor(entry, settings.getFreezeMethod());
         if (method == null) {
             return AttemptOutcome.WAIT_CHANNEL;
         }
@@ -528,6 +528,9 @@ public final class AutoFreezeScheduler {
             stopIfEmpty();
             return AttemptOutcome.FROZEN;
         }
+        if (removeIfNoLongerPending(res, pkg, pendingRec, capturedEpoch)) {
+            return AttemptOutcome.REMOVED_NOT_MANAGED;
+        }
         if (res.status == ActionStatus.TARGET_MISSING) {
             ledger.removeIfMatches(pkg, pendingRec.pendingId, capturedEpoch);
             stopIfEmpty();
@@ -538,6 +541,28 @@ public final class AutoFreezeScheduler {
         }
         String failReason = res.status.name();
         return deferOrOverdue(pkg, pendingRec, failReason, capturedEpoch);
+    }
+
+    static FreezeMethod methodFor(ManagedEntry entry, FreezeMethod fallback) {
+        if (entry != null && entry.applied == AppliedState.EXTERNALLY_THAWED) {
+            return fallback;
+        }
+        return entry != null && entry.frozenBy != null ? entry.frozenBy : fallback;
+    }
+
+    private boolean removeIfNoLongerPending(ActionResult result, String pkg,
+                                            ManagedStore.PendingRecord rec, long epoch) throws IOException {
+        ActionStatus status = result.status;
+        if (status != ActionStatus.UNKNOWN && status != ActionStatus.TIMEOUT
+                && status != ActionStatus.CHANNEL_LOST) {
+            return false;
+        }
+        if (PendingFreeze.isPending(store.load().entries.get(pkg))) {
+            return false;
+        }
+        ledger.removeIfMatches(pkg, rec.pendingId, epoch);
+        stopIfEmpty();
+        return true;
     }
 
     private AttemptOutcome deferOrOverdue(String pkg,

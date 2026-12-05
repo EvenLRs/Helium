@@ -422,7 +422,7 @@ public class AutoFreezeSchedulerTest {
     }
 
     @Test
-    public void externallyThawedEntryIsBlockedFromPendingLedgerAndSchedulerRefreeze() throws Exception {
+    public void externallyThawedEntryIsRegisteredAndRefrozenWithGlobalMethod() throws Exception {
         ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "managed_v1.json"));
         SettingsStore settings = new SettingsStore(new FakeSharedPreferences());
         settings.setAutoFreeze(true);
@@ -434,15 +434,11 @@ public class AutoFreezeSchedulerTest {
                         .build())
                 .buildForCommit());
 
+        settings.setFreezeMethod(FreezeMethod.SUSPEND);
         PendingFreezeLedger ledger = new PendingFreezeLedger(store, settings);
-        assertEquals(false, ledger.register("com.ext", "SHORTCUT_LAUNCH", 1000L));
-        assertTrue(store.load().pending.isEmpty());
+        assertTrue(ledger.register("com.ext", "SHORTCUT_LAUNCH", 1000L));
+        assertEquals(1, store.load().pending.size());
 
-        // Even if a stale pending record exists, scheduler drops it and never calls refreeze
-        store.commit(store.load().toBuilder()
-                .replacePending(Collections.singletonList(
-                        new ManagedStore.PendingRecord("com.ext", 1000L, "LEGACY", 0, null)))
-                .buildForCommit());
         AutoFreezeScheduler scheduler = newScheduler(store, settings, new AtomicLong(2000L), new ArrayList<>(), new ArrayList<>());
         AtomicInteger refreezeCalls = new AtomicInteger(0);
         AutoFreezeScheduler.AttemptOutcome out = scheduler.evaluateAndAct(
@@ -456,12 +452,13 @@ public class AutoFreezeSchedulerTest {
                     @Override public boolean isChannelReady() { return true; }
                     @Override public boolean isPackageMissing(String pkg) { return false; }
                     @Override public ActionResult refreeze(String pkg, FreezeMethod method, boolean forceStopOnFreeze) {
+                        assertEquals(FreezeMethod.SUSPEND, method);
                         refreezeCalls.incrementAndGet();
                         return ActionResult.of(ActionStatus.OK, pkg, method, "ok");
                     }
                 });
-        assertEquals(AutoFreezeScheduler.AttemptOutcome.REMOVED_NOT_MANAGED, out);
-        assertEquals(0, refreezeCalls.get());
+        assertEquals(AutoFreezeScheduler.AttemptOutcome.FROZEN, out);
+        assertEquals(1, refreezeCalls.get());
         assertTrue(store.load().pending.isEmpty());
     }
 }

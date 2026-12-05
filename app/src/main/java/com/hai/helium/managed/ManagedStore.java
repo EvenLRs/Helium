@@ -478,6 +478,12 @@ public final class ManagedStore {
     private final File file;
     private final File badFile;
     private final Object lock = new Object();
+    private final Map<String, Object> packageLocks = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 同一台账的操作协调器共用包锁。 */
+    public Object lockForPackage(String pkg) {
+        return packageLocks.computeIfAbsent(pkg, key -> new Object());
+    }
     private long writeVersion = 0L;
     private volatile CrashHook crashHook;
 

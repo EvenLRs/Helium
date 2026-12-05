@@ -4,9 +4,14 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.UserHandle
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -48,8 +53,11 @@ import com.hai.helium.shortcut.ShortcutPublisher
 import com.hai.helium.shortcut.ShortcutTokenManager
 import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -146,6 +154,9 @@ internal class HeliumModel : ViewModel() {
     private var simulatedUnconfirmed = false
     private val quarantine = QuarantineTracker()
     private var channelSub: ChannelManager.Subscription? = null
+    private var launcherApps: LauncherApps? = null
+    private var launcherCallback: LauncherApps.Callback? = null
+    private var packageRefresh: Job? = null
 
     @Volatile
     private var latestSimulation: UiSimulation = UiSimulation.from(null)
@@ -195,7 +206,76 @@ internal class HeliumModel : ViewModel() {
         )
     }
 
+    private fun ensureLauncherAppsObserved(context: Context) {
+        if (launcherCallback != null) return
+        val application = context.applicationContext
+        val service = application.getSystemService(LauncherApps::class.java) ?: return
+        val packagesChanged = linkedSetOf<String>()
+        val callback = object : LauncherApps.Callback() {
+            private fun schedule(user: UserHandle, vararg packages: String) {
+                if (user != Process.myUserHandle() || packages.isEmpty()) return
+                packagesChanged.addAll(packages)
+                packageRefresh?.cancel()
+                packageRefresh = viewModelScope.launch {
+                    delay(500L)
+                    val shouldReconcile = packagesChanged.any { state.value.managed[it]?.frozen == true }
+                    packagesChanged.clear()
+                    refreshApps(application)
+                    if (shouldReconcile) refresh(application, latestSimulation, enumerate = false)
+                }
+            }
+
+            override fun onPackageAdded(packageName: String, user: UserHandle) = schedule(user, packageName)
+            override fun onPackageRemoved(packageName: String, user: UserHandle) = schedule(user, packageName)
+            override fun onPackageChanged(packageName: String, user: UserHandle) = schedule(user, packageName)
+            override fun onPackagesSuspended(packages: Array<out String>, user: UserHandle) =
+                schedule(user, *packages)
+            override fun onPackagesUnsuspended(packages: Array<out String>, user: UserHandle) =
+                schedule(user, *packages)
+            override fun onPackagesAvailable(packages: Array<out String>, user: UserHandle, replacing: Boolean) =
+                schedule(user, *packages)
+            override fun onPackagesUnavailable(packages: Array<out String>, user: UserHandle, replacing: Boolean) =
+                schedule(user, *packages)
+        }
+        runCatching {
+            service.registerCallback(callback, Handler(Looper.getMainLooper()))
+        }.onSuccess {
+            launcherApps = service
+            launcherCallback = callback
+        }
+    }
+
+    private fun enumerateApps(context: Context): List<AppEntry> =
+        AppEnumerator.enumerate(context).map { app ->
+            val icon = runCatching { context.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
+            AppEntry(app, icon)
+        }
+
+    fun refreshApps(context: Context) {
+        val application = context.applicationContext
+        viewModelScope.launch {
+            operations.withLock {
+                mutableState.update { it.copy(refreshing = true) }
+                try {
+                    val (apps, protected, protection) = withContext(Dispatchers.IO) {
+                        val apps = runCatching { enumerateApps(application) }.getOrDefault(state.value.apps)
+                        val protected = AppEnumerator.protectedPackages(application)
+                        val protection = ProtectedPackages.loadSnapshot(application, protected, false)
+                        Triple(apps, protected, protection)
+                    }
+                    mutableState.update { it.copy(apps = apps, protected = protected, protection = protection) }
+                } finally {
+                    mutableState.update { it.copy(refreshing = false) }
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
+        packageRefresh?.cancel()
+        launcherCallback?.let { callback -> runCatching { launcherApps?.unregisterCallback(callback) } }
+        launcherCallback = null
+        launcherApps = null
         channelSub?.close()
         channelSub = null
         super.onCleared()
@@ -203,6 +283,7 @@ internal class HeliumModel : ViewModel() {
 
     fun refresh(context: Context, simulation: UiSimulation, enumerate: Boolean = false) {
         ensureChannelObserved(context, simulation)
+        ensureLauncherAppsObserved(context)
         viewModelScope.launch {
             operations.withLock {
                 val previous = state.value
@@ -232,13 +313,7 @@ internal class HeliumModel : ViewModel() {
 
                     val shouldEnumerate = enumerate || previous.loading
                     val applications = if (shouldEnumerate) {
-                        runCatching { AppEnumerator.enumerate(context) }.getOrDefault(emptyList())
-                            .map { app ->
-                                val icon = runCatching {
-                                    context.packageManager.getApplicationIcon(app.packageName)
-                                }.getOrNull()
-                                AppEntry(app, icon)
-                            }
+                        runCatching { enumerateApps(context) }.getOrDefault(previous.apps)
                     } else previous.apps
 
                     val protSet = if (shouldEnumerate) AppEnumerator.protectedPackages(context) else previous.protected
@@ -287,6 +362,22 @@ internal class HeliumModel : ViewModel() {
                                     stateReader, probeExec, UserResolver.OWNER_USER_ID, verBeforeReconcile) > 0
                             ) {
                                 realStore = module.managedStore().load()
+                            }
+                            if (settings.isAutoFreeze && !realStore.isReadOnly) {
+                                val store = module.managedStore()
+                                val added = runCatching {
+                                    PendingFreezeLedger(store, settings).registerExternallyThawed(
+                                        realStore.entries.values,
+                                        { pkg ->
+                                            stateReader.exists(pkg, UserResolver.OWNER_USER_ID, null) != PackageState.Exists.MISSING
+                                        },
+                                        System.currentTimeMillis(),
+                                    )
+                                }.getOrDefault(0)
+                                if (added > 0) {
+                                    realStore = store.load()
+                                    RefreezeService.tryStart(context, RefreezeService.buildEnsureIntent(context))
+                                }
                             }
                         } finally {
                             lease?.close()
@@ -828,7 +919,7 @@ internal class HeliumModel : ViewModel() {
                 try {
                     val res = thaw.execute(entry, UserResolver.OWNER_USER_ID, ThawAndOpen.Origin.HOME, exec) { false }
                     val settings = module.settingsStore()
-                    if (!externallyThawed && settings.isAutoFreeze) {
+                    if (settings.isAutoFreeze) {
                         val ledger = PendingFreezeLedger(module.managedStore(), settings)
                         val scheduler = AutoFreezeScheduler(
                             module.managedStore(),
@@ -909,7 +1000,7 @@ internal class HeliumModel : ViewModel() {
         simulation: UiSimulation,
         onDone: (RefreezeAll.BatchOutcome) -> Unit,
     ) {
-        if (state.value.refreezing) return
+        if (simulation.isActive || state.value.refreezing) return
         mutableState.value = state.value.copy(refreezing = true)
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {

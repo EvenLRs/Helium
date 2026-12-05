@@ -49,6 +49,30 @@ class StringResourcesTest {
         assertEquals("移出 −%1\$d", chinese["changes_summary_remove"])
     }
 
+    @Test
+    fun realDeviceFixesStringsAreTranslatedWithMatchingPlaceholders() {
+        for ((key, placeholders) in mapOf(
+            "refreeze_all_failed" to listOf("%1\$d"),
+            "manage_search_empty" to listOf("%1\$s"),
+            "manage_search_empty_permission" to emptyList(),
+            "manage_search_empty_hma" to emptyList(),
+            "manage_search_empty_reload_hint" to emptyList(),
+            "manage_reload_apps" to emptyList(),
+        )) {
+            for (value in listOf(english.getValue(key), chinese.getValue(key))) {
+                val actual = Regex("%[0-9]+\\$[ds]").findAll(value).map { it.value }.toList()
+                assertTrue(value.isNotBlank())
+                assertEquals(key, placeholders, actual)
+            }
+        }
+    }
+
+    @Test
+    fun searchEmptyTipsNamePermissionAndHmaInChinese() {
+        assertTrue(chinese.getValue("manage_search_empty_permission").contains("获取应用列表"))
+        assertTrue(chinese.getValue("manage_search_empty_hma").contains("隐藏应用列表"))
+    }
+
     private fun readStrings(directory: String): Map<String, String> {
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
             .parse(File("src/main/res/$directory/strings.xml"))

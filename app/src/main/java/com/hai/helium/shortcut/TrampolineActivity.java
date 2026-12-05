@@ -144,7 +144,7 @@ public final class TrampolineActivity extends Activity {
                         entry.frozenBy != null ? entry.frozenBy : FreezeMethod.DISABLE,
                         pkg, userId, entry.origEnabledRaw), entry.appliedBy, null),
                 (entry, status, executor, externallyThawed) -> runThaw(
-                        app, store, stateReader, entry, userId, status, executor, externallyThawed, retryRequest));
+                        app, store, stateReader, entry, userId, status, executor, retryRequest));
     }
 
     private Runnable handleNonActive(String pkg, ShortcutTokenManager.VerifyDecision decision, Runnable retry) {
@@ -169,7 +169,7 @@ public final class TrampolineActivity extends Activity {
 
     private Runnable runThaw(ModuleApp app, ManagedStore store, AppStateReader stateReader, ManagedEntry entry,
                          int userId, ChannelStatus status, PrivilegedExecutor executor,
-                         boolean externallyThawed, Runnable retry) {
+                         Runnable retry) {
         String pkg = entry.packageName;
         QuarantineTracker quarantine = new QuarantineTracker();
         OperationCoordinator coord = new OperationCoordinator(store, quarantine, System::currentTimeMillis);
@@ -186,7 +186,7 @@ public final class TrampolineActivity extends Activity {
                 entry, userId, ThawAndOpen.Origin.SHORTCUT, executor, () -> cancelled);
 
         SettingsStore settings = app.settingsStore();
-        if (!externallyThawed && settings.isAutoFreeze() && (outcome.status == ThawAndOpen.Status.OPENED
+        if (settings.isAutoFreeze() && (outcome.status == ThawAndOpen.Status.OPENED
                 || outcome.status == ThawAndOpen.Status.LAUNCH_FAILED)) {
             try {
                 PendingFreezeLedger ledger = new PendingFreezeLedger(store, settings);

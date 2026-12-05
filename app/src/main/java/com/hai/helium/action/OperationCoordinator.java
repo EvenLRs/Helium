@@ -20,7 +20,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
@@ -36,7 +35,6 @@ public final class OperationCoordinator {
     private final QuarantineTracker quarantine;
     private final Clock clock;
     private final Object globalLock = new Object();
-    private final Map<String, Object> packageLocks = new ConcurrentHashMap<>();
 
     public OperationCoordinator(ManagedStore managedStore, QuarantineTracker quarantine, Clock clock) {
         this.managedStore = Objects.requireNonNull(managedStore, "managedStore");
@@ -45,7 +43,7 @@ public final class OperationCoordinator {
     }
 
     public Object lockForPackage(String pkg) {
-        return packageLocks.computeIfAbsent(pkg, k -> new Object());
+        return managedStore.lockForPackage(pkg);
     }
 
     public <T> T runGlobalCritical(GlobalCriticalTask<T> task) throws IOException {

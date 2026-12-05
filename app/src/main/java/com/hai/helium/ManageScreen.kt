@@ -30,12 +30,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hai.helium.action.TransitionPlanner
 import com.hai.helium.managed.AppliedState
 import com.hai.helium.managed.FreezeMethod
 import com.hai.helium.managed.ManagedEntry
 import com.hai.helium.managed.MethodPolicy
 import com.hai.helium.managed.ProtectedPackages
+
+internal object ManageRowMetrics {
+    val HorizontalPadding = 12.dp
+    val CheckboxSlot = 48.dp
+    val SlotGap = 12.dp
+    val ContentStart = HorizontalPadding + CheckboxSlot + SlotGap
+}
 
 private enum class ManageDialog { SAVE, RESTORE, DISCARD, DISCARD_AND_BACK, BATCH_RESULT }
 
@@ -52,7 +62,18 @@ internal fun ManageScreen(
     onSaveChanges: (List<TransitionPlanner.AppChange>, Boolean) -> Unit,
     onRemoveAll: () -> Unit,
     onReload: () -> Unit = {},
+    onEnter: () -> Unit,
 ) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val reloadOnResume by rememberUpdatedState(onEnter)
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) reloadOnResume()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
     var query by rememberSaveable { mutableStateOf("") }
     var type by rememberSaveable { mutableStateOf(AppType.USER) }
     var draftOverrides by remember { mutableStateOf<Map<String, AppToggleState?>>(emptyMap()) }
@@ -357,6 +378,12 @@ internal fun ManageScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (query.isNotBlank() && inListApps.isEmpty() && otherApps.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                ManageSearchEmpty(query.trim(), state.refreshing, onEnter)
+                            }
+                        }
+
                         // Q-M: 应用已不存在分组（置顶）
                         if (state.missingEntries.isNotEmpty() && query.isBlank()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -599,6 +626,30 @@ internal fun ManageScreen(
 }
 
 @Composable
+private fun ManageSearchEmpty(query: String, refreshing: Boolean, reload: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().testTag("manage_search_empty").padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(stringResource(R.string.manage_search_empty, query), style = MaterialTheme.typography.titleSmall)
+        for (hint in listOf(
+            R.string.manage_search_empty_permission,
+            R.string.manage_search_empty_hma,
+            R.string.manage_search_empty_reload_hint,
+        )) {
+            Text(
+                "• ${stringResource(hint)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        TextButton(onClick = reload, enabled = !refreshing) {
+            Text(stringResource(R.string.manage_reload_apps))
+        }
+    }
+}
+
+@Composable
 private fun ManageAppRow(
     app: AppEntry,
     actions: RowActions,
@@ -623,36 +674,45 @@ private fun ManageAppRow(
         color = if (inDraft) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
         else MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column {
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .clickable(enabled = headerEnabled, onClick = onTapRow)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Checkbox(
-                    checked = inDraft,
-                    onCheckedChange = if (headerEnabled) { _ -> onTapRow() } else null,
-                    enabled = headerEnabled,
-                )
-                AppIcon(app, Modifier.size(40.dp).alpha(if (isProtectedHard) 0.5f else 1f))
-                Column(Modifier.weight(1f)) {
-                    Text(app.app.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        if (isProtectedHard) stringResource(R.string.app_settings_protected) else app.packageName,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = ManageRowMetrics.HorizontalPadding, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ManageRowMetrics.SlotGap),
+        ) {
+            Checkbox(
+                checked = inDraft,
+                onCheckedChange = { onTapRow() },
+                enabled = headerEnabled,
+                modifier = Modifier.size(ManageRowMetrics.CheckboxSlot)
+                    .semantics { contentDescription = app.app.label },
+            )
+            Column(Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = ManageRowMetrics.CheckboxSlot)
+                        .clickable(enabled = headerEnabled, onClick = onTapRow),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ManageRowMetrics.SlotGap),
+                ) {
+                    AppIcon(app, Modifier.size(40.dp).alpha(if (isProtectedHard) 0.5f else 1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(app.app.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (isProtectedHard) stringResource(R.string.app_settings_protected) else app.packageName,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-            }
 
-            if (inDraft || alwaysShowActions) {
-                Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+                if (inDraft || alwaysShowActions) {
+                    Spacer(Modifier.height(8.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         ManageToggleButton(
@@ -822,10 +882,11 @@ private fun MissingAppRow(
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.padding(horizontal = ManageRowMetrics.HorizontalPadding, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(ManageRowMetrics.SlotGap),
         ) {
+            Spacer(Modifier.width(ManageRowMetrics.CheckboxSlot))
             Box(
                 Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape),
                 contentAlignment = Alignment.Center,

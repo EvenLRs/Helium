@@ -259,7 +259,7 @@ internal fun HeliumApp(
                             onRefreezeAll = {
                                 model.refreezeAll(application, simulation) { batch ->
                                     if (batch.failed > 0) {
-                                        notify(application.getString(R.string.alert_cannot_thaw, batch.failed))
+                                        notify(application.getString(R.string.refreeze_all_failed, batch.failed))
                                     }
                                 }
                             },
@@ -306,6 +306,7 @@ internal fun HeliumApp(
                         ) else Modifier
                         ManageScreen(
                             state = state,
+                            onEnter = { model.refreshApps(application) },
                             modifier = modifier,
                             onSteps = { overlay = Overlay.STEPS },
                             onSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } },

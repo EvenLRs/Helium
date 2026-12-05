@@ -3,10 +3,13 @@ package com.hai.helium
 import com.hai.helium.exec.Capabilities
 import com.hai.helium.exec.ChannelAvailability
 import com.hai.helium.exec.ChannelStatus
+import com.hai.helium.managed.AppliedState
 import com.hai.helium.managed.ChannelId
 import com.hai.helium.managed.FreezeMethod
 import com.hai.helium.managed.HomeZones
 import com.hai.helium.managed.ManagedEntry
+import com.hai.helium.managed.ManagedStore
+import com.hai.helium.managed.ManagedView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,4 +76,40 @@ class FabStateTest {
     fun overlap_emptyCapabilitiesBeatsQ23Unsupported() {
         assertEquals(FabState.ClickableNoChannel, HomeStateReducer.computeFabState(frozenZone, 1, false, emptyCapReady, FreezeMethod.HIDE))
     }
+
+    @Test
+    fun externalThawEnablesFabOnItsOwn() {
+        val view = viewOf(external())
+        assertEquals(1, HomeStateReducer.pendingCount(view))
+        assertEquals(FabState.Enabled(1), fab(view))
+    }
+
+    @Test
+    fun externalAndTemporaryThawsBothCount() {
+        val temporary = ManagedEntry.builder("com.temp").frozen(true).thawed(true).applied(AppliedState.THAWED).build()
+        assertEquals(FabState.Enabled(2), fab(viewOf(external(), temporary)))
+    }
+
+    @Test
+    fun pendingExternalThawStillRequiresMethodSupport() {
+        assertTrue(fab(viewOf(external()), adbReady, FreezeMethod.HIDE) is FabState.DisabledMethodUnsupported)
+    }
+
+    private fun external() = ManagedEntry.builder("com.ext").frozen(true)
+        .applied(AppliedState.EXTERNALLY_THAWED).build()
+
+    private fun viewOf(vararg entries: ManagedEntry): ManagedView = ManagedView.build(
+        HiddenSet(),
+        ManagedStore.Snapshot(
+            1, ManagedStore.StoreState.LOADED, entries.associateBy { it.packageName },
+            null, null, null, null, null, null,
+        ),
+        emptySet(),
+    )
+
+    private fun fab(
+        view: ManagedView, channel: ChannelStatus = rootReady, method: FreezeMethod = FreezeMethod.DISABLE,
+    ) = HomeStateReducer.computeFabState(
+        HomeZones.partition(view.activeEntries()), HomeStateReducer.pendingCount(view), false, channel, method,
+    )
 }
