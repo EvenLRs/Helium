@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -677,6 +678,7 @@ internal fun HeliumSearch(
     hint: String,
     height: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
+    onDismissSearch: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     BasicTextField(
@@ -685,6 +687,8 @@ internal fun HeliumSearch(
         modifier = modifier,
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = if (onDismissSearch == null) KeyboardActions.Default
+            else KeyboardActions(onSearch = { onDismissSearch() }),
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         decorationBox = { field ->
@@ -701,7 +705,10 @@ internal fun HeliumSearch(
                     field()
                 }
                 if (value.isNotEmpty()) {
-                    IconButton(onClick = { change("") }) {
+                    IconButton(onClick = {
+                        change("")
+                        onDismissSearch?.invoke()
+                    }) {
                         Icon(Symbol.Close, stringResource(R.string.search_clear))
                     }
                 } else Spacer(Modifier.width(16.dp))

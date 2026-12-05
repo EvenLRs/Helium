@@ -6,10 +6,16 @@ import org.junit.Test
 
 class ManageRowMetricsTest {
     @Test
-    fun actionContentAlignsWithAppIcon() {
+    fun actionContentAlignsWithAppName() {
         with(ManageRowMetrics) {
-            assertEquals(72.dp, ContentStart)
-            assertEquals(HorizontalPadding + CheckboxSlot + SlotGap, ContentStart)
+            assertEquals(68.dp, ContentStart)
+            assertEquals(StartPadding + IconSize + IconGap, ContentStart)
         }
+    }
+
+    @Test
+    fun compactRowKeepsFullSizeToggleTargets() {
+        assertEquals(48.dp, ManageRowMetrics.ToggleSlot)
+        assertEquals(64.dp, ManageRowMetrics.RowMinHeight)
     }
 }

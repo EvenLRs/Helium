@@ -73,6 +73,23 @@ class StringResourcesTest {
         assertTrue(chinese.getValue("manage_search_empty_hma").contains("隐藏应用列表"))
     }
 
+    @Test
+    fun compactManageRowsHaveMatchingLocalizedLabels() {
+        val expected = mapOf(
+            "manage_header_method" to ("Freeze method: %1\$s" to "冻结方式：%1\$s"),
+            "manage_mark_add" to ("Will add" to "将加入"),
+            "manage_mark_remove" to ("Will remove" to "将移出"),
+            "manage_mark_modify" to ("Changed" to "已改动"),
+            "manage_mark_clear" to ("Will clear" to "将清除"),
+            "manage_row_state_in" to ("In list" to "在管理列表"),
+            "manage_row_state_out" to ("Not in list" to "不在列表"),
+        )
+        for ((key, values) in expected) {
+            assertEquals(values.first, english[key])
+            assertEquals(values.second, chinese[key])
+        }
+    }
+
     private fun readStrings(directory: String): Map<String, String> {
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
             .parse(File("src/main/res/$directory/strings.xml"))

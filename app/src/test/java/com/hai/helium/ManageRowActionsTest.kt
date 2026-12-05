@@ -128,37 +128,29 @@ class ManageRowActionsTest {
     }
 
     @Test
-    fun hardProtectionAlreadyShownInHeaderIsNotRepeated() {
+    fun hardProtectionReasonRemainsInPolicyState() {
         val actions = actions(off, freeze = Availability.HARD_PROTECTED)
         assertEquals(Availability.HARD_PROTECTED, actions.freezeBlocked)
-        assertNull(manageActionBlockedReasonRes(actions, isProtectedHard = true))
+        assertFalse(actions.freezeEnabled)
     }
 
     @Test
-    fun stashReasonIsShownWhenHeaderAlreadyExplainsHardProtection() {
+    fun hardProtectionDoesNotOverrideStashAvailability() {
         val actions = actions(off, StashAvailability.SCOPE_MISSING, Availability.HARD_PROTECTED)
-        assertEquals(
-            R.string.app_settings_stash_scope_missing,
-            manageActionBlockedReasonRes(actions, isProtectedHard = true),
-        )
+        assertEquals(StashAvailability.SCOPE_MISSING, actions.stashBlocked)
+        assertFalse(actions.stashEnabled)
     }
 
     @Test
-    fun hardProtectionReasonTakesPriorityIfHeaderDoesNotShowIt() {
-        val actions = actions(off, StashAvailability.DISCONNECTED, Availability.HARD_PROTECTED)
-        assertEquals(
-            R.string.app_settings_protected,
-            manageActionBlockedReasonRes(actions, isProtectedHard = false),
-        )
+    fun hardProtectionAllowsNewStashWhenFrameworkIsAvailable() {
+        assertTrue(actions(off, freeze = Availability.HARD_PROTECTED).stashEnabled)
     }
 
     @Test
-    fun headerProtectionDoesNotHideOtherFreezeFailures() {
+    fun protectionQueryFailureRemainsAvailableForGlobalPresentation() {
         val actions = actions(off, StashAvailability.NOT_INJECTED, Availability.PROTECTION_QUERY_FAILED)
-        assertEquals(
-            R.string.fab_no_channel_body,
-            manageActionBlockedReasonRes(actions, isProtectedHard = true),
-        )
+        assertEquals(Availability.PROTECTION_QUERY_FAILED, actions.freezeBlocked)
+        assertFalse(actions.freezeEnabled)
     }
 
     private fun actions(
