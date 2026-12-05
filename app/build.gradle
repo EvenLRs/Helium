@@ -1,0 +1,84 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+android {
+    namespace 'com.hai.helium'
+    compileSdk 37
+
+    defaultConfig {
+        applicationId 'com.hai.helium'
+        minSdk 30
+        targetSdk 35
+        versionCode 10000
+        versionName '1.0.0'
+    }
+
+    buildFeatures {
+        aidl true
+        buildConfig true
+        compose true
+    }
+
+    // 正式签名：仅在 -PheliumReleaseSigning=true 时启用，凭据读自仓库外的 properties 文件
+    // （默认 ~/.android/helium-release.properties，可用 -PheliumReleaseProps=<路径> 覆盖）。
+    def useReleaseSigning = project.findProperty('heliumReleaseSigning') == 'true'
+    def releasePropsFile = file(project.findProperty('heliumReleaseProps') ?:
+            "${System.getProperty('user.home')}/.android/helium-release.properties")
+    if (useReleaseSigning) {
+        if (!releasePropsFile.exists()) {
+            throw new GradleException("未找到正式签名配置：${releasePropsFile}")
+        }
+        def releaseProps = new Properties()
+        releasePropsFile.withInputStream { releaseProps.load(it) }
+        signingConfigs {
+            heliumRelease {
+                storeFile file(releaseProps['storeFile'])
+                storePassword releaseProps['storePassword']
+                keyAlias releaseProps['keyAlias']
+                keyPassword releaseProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            // 默认仍用 debug 签名（模拟器覆盖安装验证）；正式包加 -PheliumReleaseSigning=true。
+            signingConfig useReleaseSigning ? signingConfigs.heliumRelease : signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    implementation 'androidx.activity:activity-compose:1.11.0'
+    implementation 'androidx.compose.material3:material3:1.5.0-alpha23'
+    implementation 'androidx.navigation:navigation-compose:2.9.5'
+
+    // Hook 侧：由框架在运行时提供，故为 compileOnly。
+    compileOnly 'io.github.libxposed:api:102.0.0'
+    // 模块设置 App 侧：连接框架服务所需。
+    implementation 'io.github.libxposed:service:102.0.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+    implementation 'com.github.topjohnwu.libsu:core:6.0.0'
+    implementation 'androidx.biometric:biometric:1.1.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

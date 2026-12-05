@@ -1,0 +1,18 @@
+{
+  "note": "待补充 HyperOS 核心应用（Q10 / T4.7）",
+  "hardProtected": [
+    "com.hai.helium",
+    "android",
+    "com.android.systemui",
+    "com.android.settings",
+    "com.android.phone",
+    "com.android.shell",
+    "com.miui.home"
+  ],
+  "warnPrefixes": [
+    "com.android.",
+    "com.google.android.",
+    "com.miui.",
+    "com.xiaomi."
+  ]
+}
