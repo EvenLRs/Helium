@@ -1,7 +1,6 @@
 package com.hai.helium
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -178,16 +177,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun launchApp(entry: AppEntry): String? {
-        val component = entry.app.resolvedComponent()?.let(ComponentName::unflattenFromString)
-            ?: return getString(R.string.toast_no_entry)
         return try {
-            startActivity(
-                Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setComponent(component)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            null
+            if (AppLauncher.open(this, entry.packageName, entry.app.resolvedComponent())) {
+                null
+            } else {
+                getString(R.string.toast_no_entry)
+            }
         } catch (failure: Exception) {
             getString(R.string.toast_launch_failed, failure.javaClass.simpleName)
         }

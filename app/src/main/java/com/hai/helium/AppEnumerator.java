@@ -1,7 +1,9 @@
 package com.hai.helium;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
@@ -13,6 +15,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,73 +36,136 @@ public final class AppEnumerator {
      * 包含 APK 读取，应在后台线程执行。
      */
     public static List<LaunchableApp> enumerate(Context context) {
-        PackageManager packageManager = context.getPackageManager();
-        Intent launcherIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-
         Map<String, ApplicationInfo> infoByPackage = new HashMap<>();
+        List<LaunchableApp> apps = new ArrayList<>();
+        for (LaunchableAppMerger.Merged app : query(context, null, infoByPackage)) {
+            apps.add(new LaunchableApp(app.pkg, app.label, app.components, null,
+                    classify(context.getPackageManager(), app.pkg, infoByPackage.get(app.pkg))));
+        }
+        return apps;
+    }
+
+    static String resolveLaunchComponent(Context context, String pkg) {
+        List<LaunchableAppMerger.Merged> matches = query(context, pkg, null);
+        return matches.isEmpty() ? null : LaunchEntryResolver.choose(matches.get(0).components, null);
+    }
+
+    private static List<LaunchableAppMerger.Merged> query(Context context, String pkg,
+                                                          Map<String, ApplicationInfo> inventory) {
+        PackageManager pm = context.getPackageManager();
         List<LaunchableAppMerger.Entry> fromPm = new ArrayList<>();
         List<LaunchableAppMerger.Entry> fromLauncherApps = new ArrayList<>();
-        try {
-            List<ResolveInfo> resolved = packageManager.queryIntentActivities(launcherIntent,
-                    PackageManager.MATCH_DISABLED_COMPONENTS
-                            | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS);
-            if (resolved != null) {
-                for (ResolveInfo info : resolved) {
-                    if (info == null || info.activityInfo == null) {
-                        continue;
-                    }
-                    String pkg = info.activityInfo.packageName;
-                    CharSequence label = null;
-                    try {
-                        label = info.loadLabel(packageManager);
-                    } catch (RuntimeException ignored) {
-                        // The other source may supply the label.
-                    }
-                    fromPm.add(new LaunchableAppMerger.Entry(pkg, info.activityInfo.name,
-                            label == null ? null : label.toString()));
-                    infoByPackage.putIfAbsent(pkg, info.activityInfo.applicationInfo);
+        if (inventory != null) {
+            // A hidden app is still installed. Retain those rows without advertising their entries.
+            int flags = PackageManager.MATCH_DISABLED_COMPONENTS
+                    | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+                    | PackageManager.MATCH_UNINSTALLED_PACKAGES;
+            for (ResolveInfo resolved : queryPm(pm, pkg, flags)) {
+                ActivityInfo activity = resolved == null ? null : resolved.activityInfo;
+                if (activity == null || activity.applicationInfo == null
+                        || (activity.applicationInfo.flags & ApplicationInfo.FLAG_INSTALLED) == 0) {
+                    continue;
                 }
+                fromPm.add(new LaunchableAppMerger.Entry(activity.packageName, activity.name,
+                        pmLabel(pm, resolved), false));
+                inventory.putIfAbsent(activity.packageName, activity.applicationInfo);
             }
-        } catch (RuntimeException ignored) {
-            // LauncherApps can still provide results when PackageManager is unavailable.
+        }
+
+        // Let Android apply the package setting, component override and manifest defaults.
+        // ActivityInfo.enabled itself can still hold the manifest value.
+        Set<String> availablePm = new HashSet<>();
+        for (ResolveInfo resolved : queryPm(pm, pkg, 0)) {
+            ActivityInfo activity = resolved == null ? null : resolved.activityInfo;
+            if (!canStart(context, activity) || (pkg != null && !pkg.equals(activity.packageName))) {
+                continue;
+            }
+            fromPm.add(new LaunchableAppMerger.Entry(activity.packageName, activity.name,
+                    inventory == null ? null : pmLabel(pm, resolved)));
+            availablePm.add(activity.packageName + "/" + activity.name);
+            if (inventory != null) {
+                inventory.putIfAbsent(activity.packageName, activity.applicationInfo);
+            }
         }
 
         try {
             LauncherApps launcherApps = context.getSystemService(LauncherApps.class);
             List<LauncherActivityInfo> activities = launcherApps == null ? null
-                    : launcherApps.getActivityList(null, Process.myUserHandle());
+                    : launcherApps.getActivityList(pkg, Process.myUserHandle());
             if (activities != null) {
                 for (LauncherActivityInfo info : activities) {
-                    if (info == null || info.getComponentName() == null) {
+                    ComponentName component = info == null ? null : info.getComponentName();
+                    if (component == null || !LaunchableAppMerger.isRealActivity(component.getClassName())
+                            || (pkg != null && !pkg.equals(component.getPackageName()))) {
                         continue;
                     }
-                    String pkg = info.getComponentName().getPackageName();
-                    CharSequence label = null;
-                    try {
-                        label = info.getLabel();
-                    } catch (RuntimeException ignored) {
-                        // Fall back to the package name if both sources lack a label.
+                    boolean available = availablePm.contains(component.flattenToString())
+                            || canStartLauncherActivity(context, pm, component);
+                    if (available || inventory != null) {
+                        fromLauncherApps.add(new LaunchableAppMerger.Entry(component.getPackageName(),
+                                component.getClassName(), inventory == null ? null : launcherLabel(info), available));
                     }
-                    fromLauncherApps.add(new LaunchableAppMerger.Entry(
-                            pkg, info.getComponentName().getClassName(), label == null ? null : label.toString()));
-                    infoByPackage.putIfAbsent(pkg, info.getApplicationInfo());
+                    if (inventory != null) {
+                        inventory.putIfAbsent(component.getPackageName(), info.getApplicationInfo());
+                    }
                 }
             }
         } catch (RuntimeException ignored) {
             // Keep PackageManager results if LauncherApps is unavailable.
         }
 
-        List<LaunchableApp> apps = new ArrayList<>();
-        for (LaunchableAppMerger.Merged app : LaunchableAppMerger.merge(fromPm, fromLauncherApps)) {
-            apps.add(new LaunchableApp(app.pkg, app.label, app.components, null,
-                    classify(packageManager, app.pkg, infoByPackage.get(app.pkg))));
+        return LaunchableAppMerger.merge(fromPm, fromLauncherApps);
+    }
+
+    private static List<ResolveInfo> queryPm(PackageManager pm, String pkg, int flags) {
+        try {
+            Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(launcher, flags);
+            return resolved == null ? Collections.emptyList() : resolved;
+        } catch (RuntimeException ignored) {
+            return Collections.emptyList();
         }
-        return apps;
+    }
+
+    private static boolean canStartLauncherActivity(Context context, PackageManager pm, ComponentName component) {
+        try {
+            return canStart(context, pm.getActivityInfo(component, 0));
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean canStart(Context context, ActivityInfo activity) {
+        return activity != null && activity.applicationInfo != null
+                && LaunchableAppMerger.isRealActivity(activity.name)
+                && (activity.applicationInfo.flags & ApplicationInfo.FLAG_SUSPENDED) == 0
+                && (context.getPackageName().equals(activity.packageName)
+                    || (activity.exported && (activity.permission == null
+                        || context.checkSelfPermission(activity.permission) == PackageManager.PERMISSION_GRANTED)));
+    }
+
+    private static String pmLabel(PackageManager pm, ResolveInfo resolved) {
+        try {
+            CharSequence label = resolved.loadLabel(pm);
+            return label == null ? null : label.toString();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String launcherLabel(LauncherActivityInfo activity) {
+        try {
+            CharSequence label = activity.getLabel();
+            return label == null ? null : label.toString();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private static AppType classify(PackageManager packageManager, String pkg, ApplicationInfo info) {
         try {
-            info = packageManager.getApplicationInfo(pkg, PackageManager.GET_META_DATA);
+            info = packageManager.getApplicationInfo(pkg,
+                    PackageManager.GET_META_DATA | PackageManager.MATCH_UNINSTALLED_PACKAGES);
         } catch (PackageManager.NameNotFoundException | SecurityException ignored) {
             // 应用可能已被移除。仍可使用枚举时取得的标志和 APK 路径。
         }

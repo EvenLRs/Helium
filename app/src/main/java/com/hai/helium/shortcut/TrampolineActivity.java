@@ -3,12 +3,12 @@ package com.hai.helium.shortcut;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
-import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.hai.helium.AppLauncher;
 import com.hai.helium.ConfigStore;
 import com.hai.helium.HiddenSet;
 import com.hai.helium.MainActivity;
@@ -148,18 +148,20 @@ public final class TrampolineActivity extends Activity {
     }
 
     private Runnable handleNonActive(String pkg, ShortcutTokenManager.VerifyDecision decision, Runnable retry) {
+        int message;
         if (decision == ShortcutTokenManager.VerifyDecision.MISSING_APP) {
             new ShortcutPublisher(this).disable(pkg, getString(R.string.shortcut_disabled_missing));
+            message = R.string.trampoline_missing_app;
+        } else if (decision == ShortcutTokenManager.VerifyDecision.RETIRED_DIRECT_LAUNCH) {
+            message = openRetiredShortcut(pkg);
+        } else {
+            message = R.string.trampoline_invalid_token;
         }
-        boolean launched = decision == ShortcutTokenManager.VerifyDecision.RETIRED_DIRECT_LAUNCH
-                && launchExplicit(pkg);
         return () -> {
             cancelProgress();
-            if (launched) {
+            if (message == 0) {
                 finishQuietly();
             } else {
-                int message = decision == ShortcutTokenManager.VerifyDecision.MISSING_APP
-                        ? R.string.trampoline_missing_app : R.string.trampoline_invalid_token;
                 String name = TrampolineFailure.appName(this, pkg, null);
                 showFailureDialog(new TrampolineFailure.Copy(
                         R.string.thaw_failed_title, name, message, 0, 0), retry);
@@ -177,8 +179,8 @@ public final class TrampolineActivity extends Activity {
         ThawAndOpen thaw = new ThawAndOpen(
                 engine,
                 stateReader,
-                (p, u) -> resolveLaunchComponent(p),
-                (p, comp, u) -> launchComponent(comp),
+                (p, u) -> AppLauncher.resolve(this, p),
+                (p, comp, u) -> AppLauncher.start(this, comp),
                 System::currentTimeMillis,
                 Thread::sleep);
 
@@ -229,32 +231,11 @@ public final class TrampolineActivity extends Activity {
         };
     }
 
-    private String resolveLaunchComponent(String pkg) {
-        Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
-        if (launch == null || launch.getComponent() == null) {
-            return null;
-        }
-        return launch.getComponent().flattenToString();
-    }
-
-    private boolean launchExplicit(String pkg) {
-        String comp = resolveLaunchComponent(pkg);
-        return comp != null && launchComponent(comp);
-    }
-
-    private boolean launchComponent(String comp) {
-        ComponentName cn = ComponentName.unflattenFromString(comp);
-        if (cn == null) {
-            return false;
-        }
+    private int openRetiredShortcut(String pkg) {
         try {
-            startActivity(new Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setComponent(cn)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            return true;
-        } catch (Exception e) {
-            return false;
+            return AppLauncher.open(this, pkg, null) ? 0 : R.string.toast_no_entry;
+        } catch (RuntimeException e) {
+            return R.string.trampoline_launch_failed;
         }
     }
 

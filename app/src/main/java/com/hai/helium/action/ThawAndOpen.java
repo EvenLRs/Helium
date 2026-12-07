@@ -1,5 +1,7 @@
 package com.hai.helium.action;
 
+import android.content.ActivityNotFoundException;
+
 import com.hai.helium.exec.ChannelManager;
 import com.hai.helium.exec.PrivilegedExecutor;
 import com.hai.helium.managed.AppliedState;
@@ -131,8 +133,8 @@ public final class ThawAndOpen {
             }
         }
 
-        // 重试解析启动入口（3 × 150ms），且受 8s 总超时约束
-        String component = null;
+        // Recheck while the thaw becomes visible, including when an alias changes during launch.
+        String rejectedComponent = null;
         for (int attempt = 0; attempt < RESOLVE_RETRIES; attempt++) {
             if (cancelled != null && cancelled.getAsBoolean()) {
                 return new Outcome(Status.CANCELLED, thawResult, null, "Cancelled");
@@ -140,9 +142,18 @@ public final class ThawAndOpen {
             if (clock.nowMs() >= deadlineMs) {
                 break;
             }
-            component = entryResolver.resolveComponent(pkg, userId);
+            String component = entryResolver.resolveComponent(pkg, userId);
             if (component != null) {
-                break;
+                try {
+                    if (launcher.launch(pkg, component, userId)) {
+                        return new Outcome(Status.OPENED, thawResult, component, null);
+                    }
+                    return new Outcome(Status.LAUNCH_FAILED, thawResult, component, "Launch failed");
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    rejectedComponent = component;
+                } catch (RuntimeException e) {
+                    return new Outcome(Status.LAUNCH_FAILED, thawResult, component, "Launch failed");
+                }
             }
             if (attempt + 1 < RESOLVE_RETRIES) {
                 try {
@@ -154,17 +165,12 @@ public final class ThawAndOpen {
             }
         }
 
-        if (component == null) {
-            if (entry.applied == AppliedState.UNKNOWN) {
-                return new Outcome(Status.THAW_FAILED, null, null, "State unconfirmed");
-            }
-            return new Outcome(Status.NO_ENTRY_AFTER_THAW, thawResult, null, "No launch entry");
+        if (rejectedComponent != null) {
+            return new Outcome(Status.LAUNCH_FAILED, thawResult, rejectedComponent, "Launch failed");
         }
-        boolean launched = launcher.launch(pkg, component, userId);
-        if (!launched) {
-            // 启动失败后仍诚实保持已解冻状态（T08）
-            return new Outcome(Status.LAUNCH_FAILED, thawResult, component, "Launch failed");
+        if (entry.applied == AppliedState.UNKNOWN) {
+            return new Outcome(Status.THAW_FAILED, null, null, "State unconfirmed");
         }
-        return new Outcome(Status.OPENED, thawResult, component, null);
+        return new Outcome(Status.NO_ENTRY_AFTER_THAW, thawResult, null, "No launch entry");
     }
 }

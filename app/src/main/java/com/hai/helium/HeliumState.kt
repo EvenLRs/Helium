@@ -1,9 +1,7 @@
 package com.hai.helium
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
@@ -889,21 +887,8 @@ internal class HeliumModel : ViewModel() {
                 val thaw = ThawAndOpen(
                     engine,
                     reader,
-                    { pkg, _ ->
-                        state.value.apps.firstOrNull { it.packageName == pkg }?.app?.resolvedComponent()
-                    },
-                    { _, comp, _ ->
-                        val cn = ComponentName.unflattenFromString(comp) ?: return@ThawAndOpen false
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_MAIN)
-                                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                                    .setComponent(cn)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                            true
-                        }.getOrDefault(false)
-                    },
+                    { pkg, _ -> AppLauncher.resolve(context, pkg) },
+                    { _, comp, _ -> AppLauncher.start(context, comp) },
                     System::currentTimeMillis,
                     Thread::sleep,
                 )
