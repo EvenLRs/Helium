@@ -31,7 +31,7 @@ class MainActivity : FragmentActivity() {
     private var pendingNotifCallback: ((Boolean) -> Unit)? = null
     private val moduleApp get() = application as ModuleApp
     private val frameworkListener = ModuleApp.FrameworkListener {
-        model.refresh(applicationContext, simulation)
+        model.onFrameworkChanged(applicationContext, simulation)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,7 +105,7 @@ class MainActivity : FragmentActivity() {
             it == AuthGate.State.UNLOCKED || it == AuthGate.State.DISABLED_AUTO
         }
         updateRecentsProtection(unlocked)
-        model.refresh(applicationContext, simulation)
+        model.onForegroundResume(applicationContext, simulation)
     }
 
     override fun onPause() {

@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Process;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipFile;
 
 /**
@@ -27,6 +29,9 @@ import java.util.zip.ZipFile;
  * <p>依赖 Android 框架，不参与纯逻辑单测。
  */
 public final class AppEnumerator {
+
+    /** 现代模块入口检测结果，键为 APK 路径、修改时间和长度。 */
+    private static final Map<String, Boolean> MODULE_ENTRY_CACHE = new ConcurrentHashMap<>();
 
     private AppEnumerator() {
     }
@@ -41,6 +46,34 @@ public final class AppEnumerator {
         for (LaunchableAppMerger.Merged app : query(context, null, infoByPackage)) {
             apps.add(new LaunchableApp(app.pkg, app.label, app.components, null,
                     classify(context.getPackageManager(), app.pkg, infoByPackage.get(app.pkg))));
+        }
+        return apps;
+    }
+
+    /**
+     * 仅查询指定包（首页冷启动用）：不扫描全部应用、不读 meta-data、不打开 APK。
+     * 返回项不带启动组件，点击时实时解析。未安装的包不在结果中。
+     */
+    public static List<LaunchableApp> enumeratePackages(Context context, Set<String> packages) {
+        if (packages == null || packages.isEmpty()) {
+            return Collections.emptyList();
+        }
+        PackageManager pm = context.getPackageManager();
+        List<LaunchableApp> apps = new ArrayList<>(packages.size());
+        for (String pkg : packages) {
+            try {
+                ApplicationInfo info = pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+                if (info == null || (info.flags & ApplicationInfo.FLAG_INSTALLED) == 0) {
+                    continue;
+                }
+                CharSequence label = pm.getApplicationLabel(info);
+                apps.add(new LaunchableApp(pkg, label == null ? pkg : label.toString(),
+                        Collections.<String>emptyList(), null,
+                        AppType.classify((info.flags & ApplicationInfo.FLAG_SYSTEM) != 0,
+                                (info.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0, false, false)));
+            } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+                // 已卸载或不可查询。
+            }
         }
         return apps;
     }
@@ -185,8 +218,16 @@ public final class AppEnumerator {
         if (apkPath == null) {
             return false;
         }
+        File file = new File(apkPath);
+        String key = apkPath + ":" + file.lastModified() + ":" + file.length();
+        Boolean cached = MODULE_ENTRY_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
         try (ZipFile apk = new ZipFile(apkPath)) {
-            return apk.getEntry("META-INF/xposed/java_init.list") != null;
+            boolean found = apk.getEntry("META-INF/xposed/java_init.list") != null;
+            MODULE_ENTRY_CACHE.put(key, found);
+            return found;
         } catch (IOException | SecurityException ignored) {
             return false;
         }

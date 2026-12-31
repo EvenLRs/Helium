@@ -185,87 +185,108 @@ public final class OperationCoordinator {
         if (snap.isReadOnly() || snap.intents.isEmpty()) {
             return;
         }
-        long now = clock.nowMs();
-        for (ManagedStore.IntentRecord intent : snap.intents) {
-            if (intent.phase == ManagedStore.IntentPhase.COMMITTED) {
+        for (ManagedStore.IntentRecord initialIntent : snap.intents) {
+            if (initialIntent.pkg == null || initialIntent.phase == ManagedStore.IntentPhase.COMMITTED) {
                 continue;
             }
-            // W3-R5-T01: 仍在超时隔离中则命令尚未确认结束，禁止结算或清理 intent
-            if (quarantine.isQuarantined(intent.pkg, now)) {
-                markEntryUnknown(intent.pkg);
-                markIntentPhase(intent.id, ManagedStore.IntentPhase.PENDING_RECHECK);
-                continue;
-            }
+            // 与 FreezeEngine 共用包锁：正在执行中的冻结/解冻结束后再对账，避免把它误判为结果不明。
+            // 锁顺序：包锁 -> globalLock -> 存储锁。
+            synchronized (lockForPackage(initialIntent.pkg)) {
+                ManagedStore.Snapshot currentSnap = loadStore();
+                if (currentSnap.isReadOnly()) {
+                    return;
+                }
+                ManagedStore.IntentRecord intent = findIntent(currentSnap, initialIntent.id);
+                if (intent == null || intent.phase == ManagedStore.IntentPhase.COMMITTED) {
+                    continue;
+                }
+                long now = clock.nowMs();
+                // W3-R5-T01: 仍在超时隔离中则命令尚未确认结束，禁止结算或清理 intent
+                if (quarantine.isQuarantined(intent.pkg, now)) {
+                    markEntryUnknown(intent.pkg);
+                    markIntentPhase(intent.id, ManagedStore.IntentPhase.PENDING_RECHECK);
+                    continue;
+                }
 
-            // 阻断一/二：无论是否命中目标状态，结算前均须具备可靠的"已结束"或"未派发"证据
-            String currentBootId = executor != null ? executor.currentBootId() : BootIdReader.read();
-            boolean commandEnded = intent.commandFinished
-                    || intent.phase == ManagedStore.IntentPhase.INTENT
-                    || BootIdReader.hasRebooted(intent.dispatchBootId, currentBootId)
-                    || (executor != null && executor.isCommandConfirmedFinished(
-                            intent.id, intent.channel, intent.dispatchBootId, intent.generation));
-            if (!commandEnded) {
-                markEntryUnknown(intent.pkg);
-                markIntentPhase(intent.id, ManagedStore.IntentPhase.PENDING_RECHECK);
-                continue;
-            }
+                // 阻断一/二：无论是否命中目标状态，结算前均须具备可靠的"已结束"或"未派发"证据
+                String currentBootId = executor != null ? executor.currentBootId() : BootIdReader.read();
+                boolean commandEnded = intent.commandFinished
+                        || intent.phase == ManagedStore.IntentPhase.INTENT
+                        || BootIdReader.hasRebooted(intent.dispatchBootId, currentBootId)
+                        || (executor != null && executor.isCommandConfirmedFinished(
+                                intent.id, intent.channel, intent.dispatchBootId, intent.generation));
+                if (!commandEnded) {
+                    markEntryUnknown(intent.pkg);
+                    markIntentPhase(intent.id, ManagedStore.IntentPhase.PENDING_RECHECK);
+                    continue;
+                }
 
-            boolean isApply = "APPLY".equals(intent.step);
-            FreezeMethod method = isApply ? intent.toMethod : intent.fromMethod;
+                boolean isApply = "APPLY".equals(intent.step);
+                FreezeMethod method = isApply ? intent.toMethod : intent.fromMethod;
 
-            // 三重条件：字段明确出现(*Present) + Exists.PRESENT + 两次读回原始字段值稳定一致
-            PackageState state = reader.read(intent.pkg, intent.userId, executor);
-            if (!hasCompleteReconcileEvidence(state, method)) {
-                markEntryUnknown(intent.pkg);
-                continue;
-            }
-            PackageState state2 = reader.read(intent.pkg, intent.userId, executor);
-            if (!hasCompleteReconcileEvidence(state2, method)) {
-                markEntryUnknown(intent.pkg);
-                continue;
-            }
+                // 三重条件：字段明确出现(*Present) + Exists.PRESENT + 两次读回原始字段值稳定一致
+                PackageState state = reader.read(intent.pkg, intent.userId, executor);
+                if (!hasCompleteReconcileEvidence(state, method)) {
+                    markEntryUnknown(intent.pkg);
+                    continue;
+                }
+                PackageState state2 = reader.read(intent.pkg, intent.userId, executor);
+                if (!hasCompleteReconcileEvidence(state2, method)) {
+                    markEntryUnknown(intent.pkg);
+                    continue;
+                }
 
-            if (!hasConsistentRawFields(state, state2, method)) {
-                // 两次读回原始字段值不一致（如 2→3、1→0 或所有者变化）→ 标 UNKNOWN 并保留 intent
-                markEntryUnknown(intent.pkg);
-                continue;
-            }
+                if (!hasConsistentRawFields(state, state2, method)) {
+                    // 两次读回原始字段值不一致（如 2→3、1→0 或所有者变化）→ 标 UNKNOWN 并保留 intent
+                    markEntryUnknown(intent.pkg);
+                    continue;
+                }
 
-            boolean inTarget = isTargetReached(state, method, isApply, intent);
-            ManagedEntry existing = snap.entries.get(intent.pkg);
-            if (inTarget) {
-                ManagedEntry base = existing != null ? existing : ManagedEntry.builder(intent.pkg).build();
-                ManagedEntry committed = isApply
-                        ? base.toBuilder()
-                                .frozen(true)
-                                .frozenBy(method)
-                                .appliedBy(intent.channel)
-                                .applied(AppliedState.FROZEN)
-                                .thawed(false)
-                                .origEnabledRaw(intent.origEnabledRaw)
-                                .verifiedAtMs(now)
-                                .build()
-                        : base.toBuilder()
-                                .frozenBy(null)
-                                .appliedBy(null)
-                                .applied(AppliedState.THAWED)
-                                .thawed(true)
-                                .thawedAtMs(now)
-                                .verifiedAtMs(now)
-                                .build();
-                commitEntryAndClearIntent(intent.id, committed);
-                quarantine.release(intent.pkg);
-            } else if (now < intent.settleUntilMs) {
-                // R04: 仍在 settle 窗口内且稳定读到原状态 → 保持 PENDING_RECHECK 并跨通道隔离
-                quarantine.quarantine(intent.pkg, intent.settleUntilMs);
-                markIntentPhase(intent.id, ManagedStore.IntentPhase.PENDING_RECHECK);
-            } else {
-                ManagedEntry confirmedEntry = buildConfirmedPostSettleEntry(
-                        existing, method, isApply, state, now);
-                commitEntryAndClearIntent(intent.id, confirmedEntry);
-                quarantine.release(intent.pkg);
+                boolean inTarget = isTargetReached(state, method, isApply, intent);
+                ManagedEntry existing = currentSnap.entries.get(intent.pkg);
+                if (inTarget) {
+                    ManagedEntry base = existing != null ? existing : ManagedEntry.builder(intent.pkg).build();
+                    ManagedEntry committed = isApply
+                            ? base.toBuilder()
+                                    .frozen(true)
+                                    .frozenBy(method)
+                                    .appliedBy(intent.channel)
+                                    .applied(AppliedState.FROZEN)
+                                    .thawed(false)
+                                    .origEnabledRaw(intent.origEnabledRaw)
+                                    .verifiedAtMs(now)
+                                    .build()
+                            : base.toBuilder()
+                                    .frozenBy(null)
+                                    .appliedBy(null)
+                                    .applied(AppliedState.THAWED)
+                                    .thawed(true)
+                                    .thawedAtMs(now)
+                                    .verifiedAtMs(now)
+                                    .build();
+                    commitEntryAndClearIntent(intent.id, committed);
+                    quarantine.release(intent.pkg);
+                } else if (now < intent.settleUntilMs) {
+                    // R04: 仍在 settle 窗口内且稳定读到原状态 → 保持 PENDING_RECHECK 并跨通道隔离
+                    quarantine.quarantine(intent.pkg, intent.settleUntilMs);
+                    markIntentPhase(intent.id, ManagedStore.IntentPhase.PENDING_RECHECK);
+                } else {
+                    ManagedEntry confirmedEntry = buildConfirmedPostSettleEntry(
+                            existing, method, isApply, state, now);
+                    commitEntryAndClearIntent(intent.id, confirmedEntry);
+                    quarantine.release(intent.pkg);
+                }
             }
         }
+    }
+
+    private static ManagedStore.IntentRecord findIntent(ManagedStore.Snapshot snap, String intentId) {
+        for (ManagedStore.IntentRecord r : snap.intents) {
+            if (r.id.equals(intentId)) {
+                return r;
+            }
+        }
+        return null;
     }
 
     private static ManagedEntry buildConfirmedPostSettleEntry(ManagedEntry existing,

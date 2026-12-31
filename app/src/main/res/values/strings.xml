@@ -6,6 +6,7 @@
     <string name="status_config_label">Hidden app settings</string>
     <string name="status_inject_label">Filter processes</string>
     <string name="value_disconnected">Disconnected</string>
+    <string name="value_connecting">Connecting…</string>
     <string name="value_unknown">Unknown</string>
     <string name="framework_detail">Connected · %1$s · API %2$d</string>
     <string name="scope_granted">%1$s · Granted</string>
@@ -378,6 +379,8 @@
     <string name="save_blocked_simulation">Debug simulation active; save not executed</string>
     <string name="badge_externally_thawed">Externally thawed</string>
     <string name="badge_will_refreeze">Will refreeze</string>
+    <string name="badge_freezing_desc">Freezing</string>
+    <string name="badge_freeze_failed_desc">Freeze failed</string>
     <string name="action_refreeze">Refreeze</string>
     <string name="action_undo_refreeze">Undo</string>
     <string name="refreeze_no_channel">Privileged channel unavailable</string>

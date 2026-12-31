@@ -8,7 +8,6 @@ package com.hai.helium
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -38,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
@@ -50,7 +48,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
-import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -144,17 +141,6 @@ internal fun HeliumApp(
                 notify(feedback.copy().resolveMessage(application))
             }
         }
-    }
-
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                model.reconcileAutoFreezeOnForeground(application, simulation)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     HeliumTheme(dark) {
@@ -732,15 +718,17 @@ internal fun HeliumMenu(content: @Composable ColumnScope.(() -> Unit) -> Unit) {
 
 @Composable
 internal fun AppIcon(entry: AppEntry, modifier: Modifier = Modifier) {
-    val size = if (Build.VERSION.SDK_INT >= 31) 144 else 112
-    val bitmap = remember(entry.icon, size) {
-        runCatching {
-            entry.icon?.constantState?.newDrawable()?.mutate()
-                ?.toBitmap(size, size, Bitmap.Config.ARGB_8888)?.asImageBitmap()
-        }.getOrNull()
+    val size = AppIconCache.sizePx()
+    key(entry.packageName, size) {
+        val appContext = LocalContext.current.applicationContext
+        val cached = AppIconCache.get(entry.packageName, size)
+        val loaded by produceState(cached, entry.icon, AppIconCache.generation) {
+            value = AppIconCache.load(appContext, entry.packageName, entry.icon, size)
+        }
+        val bitmap = cached ?: loaded
+        if (bitmap != null) Image(bitmap, null, modifier)
+        else Icon(Symbol.Apps, null, modifier, tint = MaterialTheme.colorScheme.primary)
     }
-    if (bitmap != null) Image(bitmap, null, modifier)
-    else Icon(Symbol.Apps, null, modifier, tint = MaterialTheme.colorScheme.primary)
 }
 
 @Composable

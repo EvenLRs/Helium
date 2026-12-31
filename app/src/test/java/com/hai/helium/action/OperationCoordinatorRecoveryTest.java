@@ -2,11 +2,14 @@ package com.hai.helium.action;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.hai.helium.exec.ExecResult;
 import com.hai.helium.exec.FakeExecutor;
 import com.hai.helium.exec.PackageStateData;
+import com.hai.helium.managed.ProtectedPackages;
+import com.hai.helium.exec.Operation;
 import com.hai.helium.managed.AppliedState;
 import com.hai.helium.managed.ChannelId;
 import com.hai.helium.managed.FreezeMethod;
@@ -20,8 +23,16 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class OperationCoordinatorRecoveryTest {
 
@@ -461,5 +472,106 @@ public class OperationCoordinatorRecoveryTest {
         coord.reconcileOnStartup(reader, anyExecAfterReboot);
         assertTrue(store.load().intents.isEmpty());
         assertEquals(AppliedState.FROZEN, store.load().entries.get("com.boot").applied);
+    }
+
+    @Test
+    public void reconcileWaitsForAnInFlightApplyAndNeverWritesUnknown() throws Exception {
+        InFlightApply race = new InFlightApply(ExecResult.ok());
+        race.run();
+
+        assertEquals(ActionStatus.OK, race.result.get().status);
+        ManagedStore.Snapshot after = race.store.load();
+        assertTrue(after.intents.isEmpty());
+        assertEquals(AppliedState.FROZEN, after.entries.get("com.a").applied);
+        for (String written : race.writes) {
+            assertFalse(written, written.contains("UNKNOWN"));
+            assertFalse(written, written.contains("PENDING_RECHECK"));
+        }
+        assertFalse(race.writes.isEmpty());
+    }
+
+    @Test
+    public void reconcileAfterATimedOutApplyKeepsUnknownPendingRecheck() throws Exception {
+        InFlightApply race = new InFlightApply(ExecResult.of(ExecResult.Status.TIMEOUT, "timeout"));
+        race.run();
+
+        assertEquals(ActionStatus.TIMEOUT, race.result.get().status);
+        ManagedStore.Snapshot after = race.store.load();
+        assertEquals(AppliedState.UNKNOWN, after.entries.get("com.a").applied);
+        assertEquals(1, after.intents.size());
+        assertEquals(ManagedStore.IntentPhase.PENDING_RECHECK, after.intents.get(0).phase);
+    }
+
+    /** 冻结命令执行到一半时，另一线程发起启动对账。 */
+    private final class InFlightApply {
+        final ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "race.json"));
+        final List<String> writes = Collections.synchronizedList(new ArrayList<>());
+        final AtomicReference<ActionResult> result = new AtomicReference<>();
+        private final ExecResult applyResult;
+
+        InFlightApply(ExecResult applyResult) {
+            this.applyResult = applyResult;
+        }
+
+        void run() throws Exception {
+            store.update(s -> s.toBuilder().putEntry(ManagedEntry.builder("com.a")
+                    .frozen(true).frozenBy(FreezeMethod.DISABLE).applied(AppliedState.THAWED).thawed(true)
+                    .build()).buildForCommit());
+            store.setCrashHook((temp, target) ->
+                    writes.add(new String(Files.readAllBytes(temp.toPath()), StandardCharsets.UTF_8)));
+
+            QuarantineTracker quarantine = new QuarantineTracker();
+            OperationCoordinator coord = new OperationCoordinator(store, quarantine, () -> 1000L);
+            AtomicBoolean disabled = new AtomicBoolean();
+            AppStateReader reader = new AppStateReader(pkg -> new AppStateReader.PublicQueryResult(
+                    true, true, true, disabled.get() ? 3 : 0, false, false), true);
+            CountDownLatch dispatched = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            FakeExecutor exec = FakeExecutor.root();
+            exec.setHandler(op -> {
+                if (op.kind == Operation.Kind.APPLY) {
+                    dispatched.countDown();
+                    try {
+                        assertTrue(release.await(10, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                    if (applyResult.isOk()) disabled.set(true);
+                    return applyResult;
+                }
+                return new ExecResult(ExecResult.Status.OK, 0, "", "", -1,
+                        new PackageStateData(true, true, false, disabled.get() ? 3 : 0, false, null, "PARSED"), 0);
+            });
+            FreezeEngine engine = new FreezeEngine(coord, reader, quarantine, () -> 1000L);
+
+            Thread apply = new Thread(() -> result.set(engine.apply("com.a", 0, FreezeMethod.DISABLE, false, false,
+                    ProtectedPackages.ProtectionSnapshot.of(Collections.emptySet(), false), exec, null)));
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread reconcile = new Thread(() -> {
+                try {
+                    coord.reconcileOnStartup(reader, exec);
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+            apply.start();
+            assertTrue(dispatched.await(10, TimeUnit.SECONDS));
+            assertEquals(ManagedStore.IntentPhase.ISSUED, store.load().intents.get(0).phase);
+            reconcile.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (reconcile.getState() != Thread.State.BLOCKED && reconcile.isAlive()
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(2);
+            }
+            Thread.State stateWhileApplying = reconcile.getState();
+            release.countDown();
+            apply.join(10_000);
+            reconcile.join(10_000);
+
+            assertEquals(Thread.State.BLOCKED, stateWhileApplying);
+            assertFalse(apply.isAlive());
+            assertFalse(reconcile.isAlive());
+            assertNull(failure.get());
+        }
     }
 }

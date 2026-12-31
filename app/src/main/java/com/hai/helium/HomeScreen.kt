@@ -11,7 +11,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
+import com.hai.helium.exec.ChannelAvailability
 import com.hai.helium.managed.FreezeMethod
 import com.hai.helium.managed.ManagedEntry
 import kotlinx.coroutines.delay
@@ -123,13 +130,15 @@ internal fun HomeScreen(
         systemScopeMissing = state.framework.systemMissing,
         injectedEmpty = state.framework.injectedProcesses.isEmpty(),
         autoFreezeFailedCount = state.autoFreezeFailedCount,
+        frameworkConnecting = state.framework.connecting,
     )
+    val channelProbing = state.channel.availability == ChannelAvailability.UNKNOWN_PROBING
 
-    val fabState = remember(state.zones, state.pendingCount, state.refreezing, state.saving, state.channel, state.freezeMethod) {
+    val fabState = remember(state.zones, state.pendingCount, state.refreezing, state.saving, state.reconciling, state.channel, state.freezeMethod) {
         HomeStateReducer.computeFabState(
             zones = state.zones,
             pendingCount = state.pendingCount,
-            busy = state.refreezing || state.saving,
+            busy = state.refreezing || state.saving || state.reconciling || channelProbing,
             channel = state.channel,
             globalMethod = state.freezeMethod,
         )
@@ -230,6 +239,7 @@ internal fun HomeScreen(
                                         reduceMotion = reducedMotion,
                                         addedOrder = addedOrder,
                                         state = state,
+                                        tapBlocked = false,
                                         onTap = { app, _ -> open(app) },
                                         onPinShortcut = onPinShortcut,
                                         onForceStopRequest = { forceStopTarget = it },
@@ -269,6 +279,7 @@ internal fun HomeScreen(
                                         reduceMotion = reducedMotion,
                                         addedOrder = addedOrder,
                                         state = state,
+                                        tapBlocked = state.reconciling,
                                         onTap = { _, managed -> onThawAndOpen(managed) },
                                         onPinShortcut = onPinShortcut,
                                         onForceStopRequest = { forceStopTarget = it },
@@ -343,6 +354,7 @@ private fun ZoneGridRow(
     reduceMotion: Boolean,
     addedOrder: Map<String, Int>,
     state: HeliumState,
+    tapBlocked: Boolean,
     onTap: (AppEntry, ManagedEntry) -> Unit,
     onPinShortcut: (AppEntry) -> Unit,
     onForceStopRequest: (AppEntry) -> Unit,
@@ -358,8 +370,11 @@ private fun ZoneGridRow(
                     entry = managed,
                     globalMethod = state.freezeMethod,
                     thawingPkg = state.thawingPkg,
-                    channelReady = state.channel.isReady(),
+                    channelReady = state.channel.isReady() ||
+                        state.channel.availability == ChannelAvailability.UNKNOWN_PROBING,
                     autoFreeze = state.autoFreeze,
+                    freezingPkgs = state.freezingPkgs,
+                    freezeFailedPkgs = state.freezeFailedPkgs,
                 )
                 val desaturated = managed.frozen && managed.frozenBy == FreezeMethod.SUSPEND && !managed.thawed
                 Box(Modifier.weight(1f)) {
@@ -372,6 +387,7 @@ private fun ZoneGridRow(
                         departing = false,
                         showTwoLines = showTwoLines,
                         reduceMotion = reduceMotion,
+                        tapBlocked = tapBlocked,
                         onSettled = {},
                         open = { onTap(app, managed) },
                         protection = state.protection,
@@ -524,6 +540,7 @@ private fun GridApp(
     departing: Boolean,
     showTwoLines: Boolean,
     reduceMotion: Boolean,
+    tapBlocked: Boolean,
     onSettled: () -> Unit,
     open: () -> Unit,
     protection: com.hai.helium.managed.ProtectedPackages.ProtectionSnapshot,
@@ -563,7 +580,13 @@ private fun GridApp(
         LongPressActions.menuState(entry.packageName, entry.app.type == AppType.SYSTEM, protection, protectedReason)
     }
     var menuOpen by remember { mutableStateOf(false) }
-    val canOpen = !departing && badge != CellBadge.THAWING && (newIndex == null || reduceMotion || travel.value == 0f)
+    val badgeDescription = when (badge) {
+        CellBadge.FREEZING -> stringResource(R.string.badge_freezing_desc)
+        CellBadge.FREEZE_FAILED -> stringResource(R.string.badge_freeze_failed_desc)
+        else -> null
+    }
+    val canOpen = !departing && !tapBlocked && badge != CellBadge.THAWING && badge != CellBadge.FREEZING &&
+        (newIndex == null || reduceMotion || travel.value == 0f)
     Box {
     Column(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -571,6 +594,7 @@ private fun GridApp(
             .clearAndSetSemantics {
                 contentDescription = label
                 role = Role.Button
+                if (badgeDescription != null) stateDescription = badgeDescription
                 if (canOpen) {
                     onClick { open(); true }
                     onLongClick { menuOpen = true; true }
@@ -626,7 +650,12 @@ private fun GridApp(
             }
             // 右下 18dp 状态徽记（在图标范围内）
             if (badge != CellBadge.NONE) {
-                CellStatusBadge(badge, Modifier.align(Alignment.BottomEnd))
+                CellStatusBadge(
+                    badge,
+                    reduceMotion,
+                    Modifier.align(Alignment.BottomEnd)
+                        .testTag("badge_${badge.name.lowercase()}_${entry.packageName}"),
+                )
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -674,7 +703,7 @@ private fun GridApp(
 }
 
 @Composable
-private fun CellStatusBadge(badge: CellBadge, modifier: Modifier) {
+private fun CellStatusBadge(badge: CellBadge, reduceMotion: Boolean, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     when (badge) {
         CellBadge.THAWING -> {
@@ -685,13 +714,32 @@ private fun CellStatusBadge(badge: CellBadge, modifier: Modifier) {
                 CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
             }
         }
+        CellBadge.FREEZING -> {
+            val angle = if (reduceMotion) null else rememberInfiniteTransition(label = "freeze_badge_spin").animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+                label = "freeze_badge_angle",
+            )
+            Box(
+                modifier.size(18.dp).background(colors.primaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Symbol.Snowflake,
+                    null,
+                    Modifier.size(11.dp).graphicsLayer { rotationZ = angle?.value ?: 0f },
+                    tint = colors.onPrimaryContainer,
+                )
+            }
+        }
         else -> {
             val (bg, fg, icon) = when (badge) {
                 CellBadge.FROZEN -> Triple(colors.primaryContainer, colors.onPrimaryContainer, Symbol.Snowflake)
                 CellBadge.MISMATCH -> Triple(colors.tertiaryContainer, colors.onTertiaryContainer, Symbol.SwapHoriz)
                 CellBadge.THAWED -> Triple(colors.surfaceContainerHighest, colors.onSurfaceVariant, Symbol.Lock)
                 CellBadge.AUTO_FREEZE_PENDING -> Triple(colors.secondaryContainer, colors.onSecondaryContainer, Symbol.Schedule)
-                CellBadge.UNKNOWN, CellBadge.CHANNEL_UNAVAILABLE -> Triple(colors.errorContainer, colors.onErrorContainer, Symbol.Alert)
+                CellBadge.UNKNOWN, CellBadge.CHANNEL_UNAVAILABLE, CellBadge.FREEZE_FAILED -> Triple(colors.errorContainer, colors.onErrorContainer, Symbol.Alert)
                 CellBadge.EXTERNALLY_THAWED -> Triple(colors.tertiaryContainer, colors.onTertiaryContainer, Symbol.SyncProblem)
                 else -> Triple(colors.surfaceContainerHighest, colors.onSurfaceVariant, Symbol.Info)
             }

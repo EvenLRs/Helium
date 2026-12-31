@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import com.hai.helium.FakeSharedPreferences;
 import com.hai.helium.action.ActionResult;
 import com.hai.helium.action.FreezeEngine;
+import com.hai.helium.action.FreezeProgressTracker;
 import com.hai.helium.action.OperationCoordinator;
 import com.hai.helium.action.QuarantineTracker;
 import com.hai.helium.exec.ExecResult;
@@ -35,6 +36,7 @@ import java.nio.file.Files;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 public class RefreezeServicePreservationTest {
@@ -262,5 +264,71 @@ public class RefreezeServicePreservationTest {
         assertEquals(AutoFreezeScheduler.AttemptOutcome.SKIPPED_EPOCH_MISMATCH, out2);
         assertEquals(0, execCalls2.get());
         assertTrue(store2.load().pending.isEmpty());
+    }
+
+    @Test
+    public void performerReportsProgressWhileApplyingAndOnFailure() throws Exception {
+        for (boolean succeed : new boolean[] {true, false}) {
+            ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "progress_" + succeed + ".json"));
+            SettingsStore settings = new SettingsStore(new FakeSharedPreferences());
+            settings.setAutoFreeze(true);
+            settings.setFreezeMethod(FreezeMethod.DISABLE);
+            store.commit(store.load().toBuilder()
+                    .putEntry(ManagedEntry.builder("com.a").frozen(true).frozenBy(FreezeMethod.DISABLE)
+                            .applied(AppliedState.THAWED).thawed(true).origEnabledRaw(0).build())
+                    .buildForCommit());
+            PendingFreezeLedger ledger = new PendingFreezeLedger(store, settings);
+            AutoFreezeScheduler scheduler = new AutoFreezeScheduler(store, settings, ledger, () -> 5000L, null);
+            scheduler.register("com.a", "LAUNCH");
+
+            QuarantineTracker quarantine = new QuarantineTracker();
+            OperationCoordinator coordinator = new OperationCoordinator(store, quarantine, () -> 5000L);
+            AtomicBoolean disabled = new AtomicBoolean(false);
+            AppStateReader reader = new AppStateReader(pkg -> new AppStateReader.PublicQueryResult(
+                    true, true, true, disabled.get() ? 3 : 0, false, false), true);
+            FreezeProgressTracker tracker = new FreezeProgressTracker();
+            AtomicBoolean activeDuringApply = new AtomicBoolean(false);
+            AtomicReference<ActionResult> finished = new AtomicReference<>();
+            tracker.observe(event -> {
+                if (event.finishedPackage != null) finished.set(event.finishedResult);
+            });
+            FakeExecutor exec = FakeExecutor.root();
+            exec.setHandler(op -> {
+                if (op.kind == Operation.Kind.READ_STATE) {
+                    return new ExecResult(ExecResult.Status.OK, 0, "", "", -1,
+                            new PackageStateData(true, true, false, disabled.get() ? 3 : 0, false, null, "PARSED"), 0);
+                }
+                if (op.kind == Operation.Kind.APPLY) {
+                    activeDuringApply.set(tracker.activePackages().contains("com.a"));
+                    if (!succeed) return ExecResult.of(ExecResult.Status.REJECTED, "no");
+                    disabled.set(true);
+                }
+                return ExecResult.ok();
+            });
+            AutoFreezeScheduler.FreezePerformer performer = RefreezeService.createPerformer(
+                    coordinator, settings, new FreezeEngine(coordinator, reader, quarantine, () -> 5000L), reader,
+                    new RefreezeService.RefreezeExecutorProvider() {
+                        @Override
+                        public ChannelId activeChannel() {
+                            return ChannelId.ROOT;
+                        }
+
+                        @Override
+                        public ActionResult runWithLease(String pkg, FreezeMethod method,
+                                                         Function<PrivilegedExecutor, ActionResult> body) {
+                            return body.apply(exec);
+                        }
+                    },
+                    () -> ProtectedPackages.ProtectionSnapshot.of(Collections.emptySet(), false),
+                    () -> false,
+                    tracker);
+
+            scheduler.onLeave("com.a", "LEAVE", backgroundProbe(), performer);
+
+            assertTrue(activeDuringApply.get());
+            assertTrue(tracker.activePackages().isEmpty());
+            assertNotNull(finished.get());
+            assertEquals(succeed, finished.get().isSuccess());
+        }
     }
 }

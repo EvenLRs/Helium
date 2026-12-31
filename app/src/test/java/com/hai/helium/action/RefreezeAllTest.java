@@ -169,10 +169,70 @@ public class RefreezeAllTest {
         assertEquals(java.util.Set.of("com.android.x"), fixture.mutations.keySet());
     }
 
+    @Test
+    public void progressListenerSeesEachPackageFinishBeforeTheNextStarts() throws Exception {
+        BatchFixture fixture = new BatchFixture();
+        fixture.seed("com.a", AppliedState.THAWED, 1);
+        fixture.seed("com.android.systemui", AppliedState.THAWED, 1);
+        List<String> events = new ArrayList<>();
+        fixture.listener = new RefreezeAll.ProgressListener() {
+            @Override
+            public void onBatchStarting(List<String> packages) {
+                events.add("batch " + packages);
+            }
+
+            @Override
+            public void onPackageStarting(String pkg) {
+                events.add("start " + pkg);
+            }
+
+            @Override
+            public void onPackageFinished(String pkg, ActionResult result) {
+                events.add("end " + pkg + " " + result.isSuccess());
+            }
+        };
+        RefreezeAll.BatchOutcome outcome = fixture.execute();
+        List<String> order = new ArrayList<>();
+        for (ActionResult r : outcome.results) order.add(r.packageName);
+        List<String> expected = new ArrayList<>();
+        expected.add("batch " + order);
+        for (ActionResult r : outcome.results) {
+            expected.add("start " + r.packageName);
+            expected.add("end " + r.packageName + " " + r.isSuccess());
+        }
+        assertEquals(expected, events);
+        assertEquals(1, outcome.succeeded);
+        assertEquals(1, outcome.failed);
+    }
+
+    @Test
+    public void missingExecutorProducesNoResultsAndNoProgress() throws Exception {
+        BatchFixture fixture = new BatchFixture();
+        fixture.seed("com.a", AppliedState.THAWED, 1);
+        RefreezeAll batch = new RefreezeAll(new FreezeEngine(
+                new OperationCoordinator(fixture.store, new QuarantineTracker(), () -> 1000L),
+                new AppStateReader(p -> new AppStateReader.PublicQueryResult(true, true, true, 0, false, false), true),
+                new QuarantineTracker(), () -> 1000L));
+        List<String> started = new ArrayList<>();
+        RefreezeAll.BatchOutcome outcome = batch.execute(
+                ManagedView.build(new HiddenSet(), fixture.store.load(), Collections.emptySet()),
+                0, FreezeMethod.DISABLE, false,
+                ProtectedPackages.ProtectionSnapshot.of(Collections.emptySet(), false), null,
+                new RefreezeAll.ProgressListener() {
+                    @Override
+                    public void onBatchStarting(List<String> packages) {
+                        started.addAll(packages);
+                    }
+                });
+        assertEquals(0, outcome.results.size());
+        assertEquals(Collections.emptyList(), started);
+    }
+
     private final class BatchFixture {
         final ManagedStore store = new ManagedStore(new File(tmp.getRoot(), "batch.json"));
         final Map<String, List<Operation.Kind>> mutations = new LinkedHashMap<>();
         final Map<String, Integer> enabled = new HashMap<>();
+        RefreezeAll.ProgressListener listener;
 
         void seed(String pkg, AppliedState state, int initialEnabled) throws Exception {
             enabled.put(pkg, initialEnabled);
@@ -204,7 +264,7 @@ public class RefreezeAllTest {
             RefreezeAll batch = new RefreezeAll(new FreezeEngine(coordinator, reader, quarantine, () -> 1000L));
             return batch.execute(ManagedView.build(new HiddenSet(), store.load(), Collections.emptySet()),
                     0, FreezeMethod.DISABLE, true,
-                    ProtectedPackages.ProtectionSnapshot.of(Collections.emptySet(), false), exec);
+                    ProtectedPackages.ProtectionSnapshot.of(Collections.emptySet(), false), exec, listener);
         }
     }
 }

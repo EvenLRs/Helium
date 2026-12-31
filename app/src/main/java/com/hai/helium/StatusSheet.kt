@@ -30,6 +30,7 @@ internal fun StatusSheet(state: HeliumState, self: String, reload: () -> Unit, c
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             StatusRow(Symbol.LinkOff, stringResource(R.string.status_framework_label),
                 if (framework.connected) stringResource(R.string.framework_detail, framework.name, framework.api)
+                else if (framework.connecting) stringResource(R.string.value_connecting)
                 else stringResource(R.string.value_disconnected), framework.connected)
             StatusRow(Symbol.Apps, stringResource(R.string.status_scope_system),
                 scopeValue(framework, "system"), framework.scope?.contains("system") == true)

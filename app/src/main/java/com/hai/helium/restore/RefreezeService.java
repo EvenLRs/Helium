@@ -27,6 +27,7 @@ import com.hai.helium.R;
 import com.hai.helium.action.ActionResult;
 import com.hai.helium.action.ActionStatus;
 import com.hai.helium.action.FreezeEngine;
+import com.hai.helium.action.FreezeProgressTracker;
 import com.hai.helium.action.OperationCoordinator;
 import com.hai.helium.action.QuarantineTracker;
 import com.hai.helium.exec.ChannelManager;
@@ -729,6 +730,19 @@ public final class RefreezeService extends Service {
             RefreezeExecutorProvider execProvider,
             java.util.function.Supplier<ProtectedPackages.ProtectionSnapshot> protectionSupplier,
             java.util.function.BooleanSupplier isDestroyedSupplier) {
+        return createPerformer(coordinator, settings, freezeEngine, stateReader,
+                execProvider, protectionSupplier, isDestroyedSupplier, null);
+    }
+
+    static AutoFreezeScheduler.FreezePerformer createPerformer(
+            OperationCoordinator coordinator,
+            SettingsStore settings,
+            FreezeEngine freezeEngine,
+            AppStateReader stateReader,
+            RefreezeExecutorProvider execProvider,
+            java.util.function.Supplier<ProtectedPackages.ProtectionSnapshot> protectionSupplier,
+            java.util.function.BooleanSupplier isDestroyedSupplier,
+            FreezeProgressTracker progressTracker) {
         return new AutoFreezeScheduler.FreezePerformer() {
             @Override
             public boolean isChannelReady() {
@@ -789,9 +803,20 @@ public final class RefreezeService extends Service {
                         if (isDestroyedSupplier != null && isDestroyedSupplier.getAsBoolean()) {
                             return null;
                         }
-                        return freezeEngine.apply(
-                                pkg, 0, effectiveMethod, forceStopOnFreeze, false, prot, exec,
-                                latestEntry, isDestroyedSupplier);
+                        if (progressTracker != null) {
+                            progressTracker.markStarting(pkg);
+                        }
+                        ActionResult result = null;
+                        try {
+                            result = freezeEngine.apply(
+                                    pkg, 0, effectiveMethod, forceStopOnFreeze, false, prot, exec,
+                                    latestEntry, isDestroyedSupplier);
+                            return result;
+                        } finally {
+                            if (progressTracker != null) {
+                                progressTracker.markFinished(pkg, result);
+                            }
+                        }
                     }
                 });
             }
@@ -832,7 +857,8 @@ public final class RefreezeService extends Service {
                     }
                 },
                 () -> ProtectedPackages.loadSnapshot(RefreezeService.this, java.util.Collections.emptySet(), false),
-                () -> destroyed);
+                () -> destroyed,
+                ((ModuleApp) getApplication()).freezeProgressTracker());
     }
 
     private void scheduleRecheckAlarm(String pkg, long delayMs, long epoch, String pendingId) {

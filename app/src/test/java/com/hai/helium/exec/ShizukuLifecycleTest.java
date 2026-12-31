@@ -694,4 +694,26 @@ public class ShizukuLifecycleTest {
             cm.shutdown();
         }
     }
+
+    @Test
+    public void claimingTheInitialRootProbeReturnsUnusableShizukuToProbing() {
+        FakeShizukuBridge bridge = new FakeShizukuBridge();
+        bridge.permission.set(PackageManager.PERMISSION_DENIED);
+        Queue<Runnable> worker = new ArrayDeque<>();
+        ChannelManager cm = new ChannelManager(noRootExecutor(), new ShizukuExecutor(null, bridge),
+                new SettingsStore(new FakeSharedPreferences()), null, null, worker::add);
+        try {
+            while (!worker.isEmpty()) worker.remove().run();
+            assertEquals(ChannelAvailability.SHIZUKU_NO_PERMISSION, cm.status().availability);
+
+            cm.ensureInitialAutoRootProbe();
+            assertEquals(ChannelAvailability.UNKNOWN_PROBING, cm.status().availability);
+            assertEquals(ChannelAvailability.SHIZUKU_NO_PERMISSION, cm.status().shizukuState);
+
+            worker.remove().run();
+            assertEquals(ChannelAvailability.ROOT_DENIED, cm.status().availability);
+        } finally {
+            cm.shutdown();
+        }
+    }
 }
