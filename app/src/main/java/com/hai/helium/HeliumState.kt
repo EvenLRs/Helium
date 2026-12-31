@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hai.helium.action.ActionOrchestrator
+import com.hai.helium.action.BatchThaw
+import com.hai.helium.action.enrollWithRetry
 import com.hai.helium.action.ForceStopAction
 import com.hai.helium.action.FreezeProgressTracker
 import com.hai.helium.action.FreezeEngine
@@ -22,6 +24,7 @@ import com.hai.helium.action.QuarantineTracker
 import com.hai.helium.action.RefreezeAll
 import com.hai.helium.action.SwitchFreezeMethod
 import com.hai.helium.action.ThawAndOpen
+import com.hai.helium.action.ThawProgressTracker
 import com.hai.helium.action.TransitionPlanner
 import com.hai.helium.exec.ChannelAvailability
 import com.hai.helium.exec.ChannelManager
@@ -111,6 +114,8 @@ internal data class HeliumState(
     val channel: ChannelStatus = ChannelStatus.probing(),
     val channelPreference: SettingsStore.ChannelPreference = SettingsStore.ChannelPreference.AUTO,
     val thawingPkg: String? = null,
+    val thawingPkgs: Set<String> = emptySet(),
+    val batchThawing: Boolean = false,
     val refreezing: Boolean = false,
     val activeSwitchJob: ManagedStore.SwitchJobRecord? = null,
     val switchBusy: Boolean = false,
@@ -124,6 +129,7 @@ internal data class HeliumState(
     val reconciling: Boolean = false,
     val freezingPkgs: Set<String> = emptySet(),
     val freezeFailedPkgs: Set<String> = emptySet(),
+    val unresolvedIntentPkgs: Set<String> = emptySet(),
 ) {
     val hasAnyFrozenEntry: Boolean
         get() = managed.values.any { it.frozen }
@@ -173,10 +179,24 @@ internal class HeliumModel : ViewModel() {
     private var pendingAppRefreshes = 0
     private var inFlightApply: Set<String> = emptySet()
     private var freezeSub: AutoCloseable? = null
+    private var thawSub: AutoCloseable? = null
     private val projections = Mutex()
     private var projectedActive: Set<String> = emptySet()
     private var abandonedIntents: Set<String> = emptySet()
     private val freezeEvents = Channel<FreezeProgressTracker.Event>(Channel.UNLIMITED)
+    private val thawEvents = Channel<ThawProgressTracker.Event>(Channel.UNLIMITED)
+
+    // 批量解冻结果保存在 ViewModel 中，Activity 重建后仍可由新界面展示。
+    private val mutableBatchThawOutcome = MutableStateFlow<BatchThaw.BatchOutcome?>(null)
+    val pendingBatchThawOutcome = mutableBatchThawOutcome.asStateFlow()
+
+    internal fun publishBatchThawOutcome(outcome: BatchThaw.BatchOutcome) {
+        mutableBatchThawOutcome.value = outcome
+    }
+
+    fun consumeBatchThawOutcome(outcome: BatchThaw.BatchOutcome) {
+        mutableBatchThawOutcome.compareAndSet(outcome, null)
+    }
 
     @Volatile
     private var latestSimulation: UiSimulation = UiSimulation.from(null)
@@ -234,8 +254,11 @@ internal class HeliumModel : ViewModel() {
                 packageRefresh?.cancel()
                 packageRefresh = viewModelScope.launch {
                     delay(500L)
-                    // 本应用正在改动包状态时（如批量冻结）等它结束，避免中途重扫和对账。
-                    state.first { !it.refreezing && !it.saving && !it.switchBusy && it.thawingPkg == null }
+                    // 本应用正在改动包状态时（如批量冻结/解冻）等它结束，避免中途重扫和对账。
+                    state.first {
+                        !it.refreezing && !it.batchThawing && !it.saving && !it.switchBusy &&
+                            it.thawingPkg == null && it.thawingPkgs.isEmpty()
+                    }
                     val shouldReconcile = packagesChanged.any { state.value.managed[it]?.frozen == true }
                     packagesChanged.clear()
                     if (fullAppsEnumerated) refreshApps(application, showIndicator = false)
@@ -334,7 +357,29 @@ internal class HeliumModel : ViewModel() {
         freezeSub?.close()
         freezeSub = null
         freezeEvents.close()
+        thawSub?.close()
+        thawSub = null
+        thawEvents.close()
         super.onCleared()
+    }
+
+    private fun isBatchThawActive(s: HeliumState = state.value): Boolean =
+        s.batchThawing || s.thawingPkgs.isNotEmpty()
+
+    private fun ensureThawObserved(module: ModuleApp) {
+        if (thawSub != null) return
+        // 单一消费者按事件顺序投影：每解冻完一个应用立即刷新状态与待冻结计数。
+        viewModelScope.launch {
+            for (event in thawEvents) {
+                projections.withLock {
+                    val store = if (event.finishedPackage == null) null else withContext(Dispatchers.IO) {
+                        latestSimulation.overrideStoreSnapshot(module.managedStore().load())
+                    }
+                    mutableState.update { it.applyThawEvent(event, store) }
+                }
+            }
+        }
+        thawSub = module.thawProgressTracker().observe { thawEvents.trySend(it) }
     }
 
     private fun ensureFreezeObserved(module: ModuleApp) {
@@ -392,12 +437,13 @@ internal class HeliumModel : ViewModel() {
         ensureLauncherAppsObserved(context)
         val module = context.applicationContext as ModuleApp
         ensureFreezeObserved(module)
+        ensureThawObserved(module)
         // 合并排队中的请求：最多一个在执行、一个在等待。
         queuedEnumerate = queuedEnumerate || enumerate
         if (refreshQueued) return
         refreshQueued = true
         viewModelScope.launch {
-            operations.withLock {
+            withLockOutsideBatchThaw(operations, state) {
                 val wantEnumerate = queuedEnumerate
                 val activeSimulation = latestSimulation
                 refreshQueued = false
@@ -782,7 +828,7 @@ internal class HeliumModel : ViewModel() {
         simulation: UiSimulation,
         plan: SwitchFreezeMethod.Plan,
     ) {
-        if (state.value.switchBusy) return
+        if (state.value.switchBusy || isBatchThawActive()) return
         mutableState.value = state.value.copy(switchBusy = true)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -814,7 +860,7 @@ internal class HeliumModel : ViewModel() {
         decisionId: String,
         decision: SwitchFreezeMethod.FailureDecision,
     ) {
-        if (state.value.switchBusy) return
+        if (state.value.switchBusy || isBatchThawActive()) return
         mutableState.value = state.value.copy(switchBusy = true)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -968,7 +1014,7 @@ internal class HeliumModel : ViewModel() {
         target: Set<String>,
         restoration: Boolean,
     ) {
-        if (state.value.saving) return
+        if (state.value.saving || isBatchThawActive()) return
         if (simulation.isActive) {
             mutableOutcome.value = SimulationSaveGuard.blockedOutcome(restoration)
             return
@@ -1030,7 +1076,7 @@ internal class HeliumModel : ViewModel() {
         changes: List<TransitionPlanner.AppChange>,
         restoration: Boolean = false,
     ) {
-        if (state.value.saving) return
+        if (state.value.saving || isBatchThawActive()) return
         if (simulation.isActive) {
             mutableOutcome.value = SimulationSaveGuard.blockedOutcome(restoration)
             return
@@ -1087,7 +1133,7 @@ internal class HeliumModel : ViewModel() {
     }
 
     fun removeAllManaged(context: Context, simulation: UiSimulation) {
-        if (state.value.saving) return
+        if (state.value.saving || isBatchThawActive()) return
         if (simulation.isActive) {
             mutableOutcome.value = SimulationSaveGuard.blockedOutcome(true)
             return
@@ -1135,6 +1181,7 @@ internal class HeliumModel : ViewModel() {
         consent: com.hai.helium.exec.ChannelManager.OneShotConsent? = null,
         onOutcome: (ThawAndOpen.Outcome) -> Unit,
     ) {
+        if (isBatchThawActive()) return
         mutableState.value = state.value.copy(
             thawingPkg = entry.packageName,
             freezeFailedPkgs = state.value.freezeFailedPkgs - entry.packageName,
@@ -1248,7 +1295,7 @@ internal class HeliumModel : ViewModel() {
         simulation: UiSimulation,
         onDone: (RefreezeAll.BatchOutcome) -> Unit,
     ) {
-        if (simulation.isActive || state.value.refreezing || state.value.reconciling) return
+        if (simulation.isActive || state.value.refreezing || state.value.reconciling || isBatchThawActive()) return
         ensureFreezeObserved(context.applicationContext as ModuleApp)
         mutableState.value = state.value.copy(refreezing = true)
         viewModelScope.launch {
@@ -1283,6 +1330,123 @@ internal class HeliumModel : ViewModel() {
                 finish = { outcome ->
                     refresh(context, simulation, enumerate = false)
                     onDone(outcome)
+                },
+            )
+        }
+    }
+
+    fun batchThaw(
+        context: Context,
+        simulation: UiSimulation,
+        targetPackages: List<String>,
+    ) {
+        if (targetPackages.isEmpty()) return
+        launchBatchThaw(context, simulation, "BATCH_THAW", targetPackages, emptyList())
+    }
+
+    /** 目标与跳过项取确认弹窗时的快照，确认后新冻结的应用不会被解冻。 */
+    fun thawAll(
+        context: Context,
+        simulation: UiSimulation,
+        targetPackages: List<String>,
+        preSkipped: List<BatchThaw.ItemOutcome>,
+    ) {
+        launchBatchThaw(context, simulation, "THAW_ALL", targetPackages, preSkipped)
+    }
+
+    private fun launchBatchThaw(
+        context: Context,
+        simulation: UiSimulation,
+        trigger: String,
+        targets: List<String>,
+        preSkipped: List<BatchThaw.ItemOutcome>,
+    ) {
+        val current = state.value
+        val busy = current.refreezing || current.batchThawing || current.saving || current.reconciling ||
+            current.switchBusy || current.thawingPkg != null || current.thawingPkgs.isNotEmpty()
+        if (simulation.isActive || current.storeReadOnly || busy) return
+        val userId = UserResolver.resolveCurrentUserId()
+        if (!UserResolver.isOwnerUser(userId)) {
+            publishBatchThawOutcome(BatchThaw.BatchOutcome(emptyList(), "Unsupported user $userId"))
+            return
+        }
+        val module = context.applicationContext as ModuleApp
+        ensureThawObserved(module)
+        mutableState.update { it.copy(batchThawing = true) }
+        viewModelScope.launch {
+            guardedBatchThaw(
+                run = {
+                    operations.withLock {
+                        val locked = state.value
+                        check(
+                            locked.batchThawing && !locked.refreezing && !locked.saving && !locked.switchBusy &&
+                                locked.thawingPkg == null,
+                        ) { "Another operation is in progress" }
+                        withContext(Dispatchers.IO) {
+                            val store = module.managedStore()
+                            val coord = OperationCoordinator(store, quarantine, System::currentTimeMillis)
+                            val reader = AppStateReader(context)
+                            val engine = FreezeEngine(coord, reader, quarantine, System::currentTimeMillis)
+                            val batch = BatchThaw(engine, coord, reader)
+                            val settings = module.settingsStore()
+                            val ledger = PendingFreezeLedger(store, settings)
+                            val scheduler = AutoFreezeScheduler(
+                                store,
+                                settings,
+                                ledger,
+                                System::currentTimeMillis,
+                                object : AutoFreezeScheduler.ServiceBridge {
+                                    override fun ensureRunning() {
+                                        RefreezeService.tryStart(context, RefreezeService.buildEnsureIntent(context))
+                                    }
+
+                                    override fun scheduleRecheck(pkg: String, delayMs: Long, epoch: Long) {}
+                                    override fun stopService() {}
+                                },
+                            )
+                            val leaseProvider = BatchThaw.UndoLeaseProvider { pkg, userId, method, appliedBy, origEnabledRaw ->
+                                val lease = module.channelManager().acquire(
+                                    Operation.undo(method, pkg, userId, origEnabledRaw),
+                                    appliedBy,
+                                    null,
+                                )
+                                if (lease.acquired && lease.executor != null) {
+                                    BatchThaw.UndoLease.ok(lease.executor) { lease.close() }
+                                } else {
+                                    BatchThaw.UndoLease.rejected(lease.undoRejection) { lease.close() }
+                                }
+                            }
+                            thawWithTracker(module.thawProgressTracker()) { progress ->
+                                batch.execute(
+                                    targetPackages = targets,
+                                    preSkipped = preSkipped,
+                                    userId = userId,
+                                    leaseProvider = leaseProvider,
+                                    listener = progress,
+                                    enrollAutoFreeze = { pkg ->
+                                        enrollWithRetry({ settings.isAutoFreeze }) { scheduler.register(pkg, trigger) }
+                                    },
+                                    probeLeaseProvider = {
+                                        val lease = module.channelManager().acquire(Operation.probeId(), null, null)
+                                        if (lease.acquired && lease.executor != null) {
+                                            BatchThaw.UndoLease.ok(lease.executor) { lease.close() }
+                                        } else {
+                                            BatchThaw.UndoLease.rejected(null) { lease.close() }
+                                        }
+                                    },
+                                    onPackageMissing = { pkg ->
+                                        runCatching { ledger.remove(pkg) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+                onError = { android.util.Log.w("Helium", "批量解冻异常", it) },
+                reset = { mutableState.update { it.copy(batchThawing = false) } },
+                finish = { outcome ->
+                    refresh(context, simulation, enumerate = false)
+                    publishBatchThawOutcome(outcome)
                 },
             )
         }

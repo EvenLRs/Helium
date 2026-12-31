@@ -1,7 +1,10 @@
 package com.hai.helium
 
+import com.hai.helium.action.BatchThaw
 import com.hai.helium.action.FreezeProgressTracker
+import com.hai.helium.action.OperationCoordinator
 import com.hai.helium.action.RefreezeAll
+import com.hai.helium.action.ThawProgressTracker
 import com.hai.helium.action.ActionResult
 import com.hai.helium.exec.ChannelAvailability
 import com.hai.helium.exec.ChannelStatus
@@ -14,6 +17,9 @@ import com.hai.helium.managed.ManagedView
 import com.hai.helium.managed.PendingFreeze
 import com.hai.helium.restore.PendingFreezeLedger
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
 
 /** 首页状态的纯计算部分，不依赖 Android，可单测。 */
 
@@ -66,6 +72,7 @@ internal fun HeliumState.withStore(
         storeReadOnly = store.isReadOnly,
         autoFreezeFailedCount = store.pending.count { PendingFreezeLedger.isOverdue(it) },
         pendingRecords = store.pending,
+        unresolvedIntentPkgs = OperationCoordinator.unresolvedIntentPackages(store),
         freezeFailedPkgs = freezeFailedPkgs.filterTo(LinkedHashSet()) { pkg ->
             val entry = managed[pkg]
             pkg in frozenZone && entry != null && !(entry.applied == AppliedState.FROZEN && !entry.thawed)
@@ -157,4 +164,89 @@ internal suspend fun guardedBatch(
         reset()
     }
     finish(outcome)
+}
+
+/**
+ * 按序应用一个解冻进度事件。spinner 与条目在同一次状态提交里更新；
+ * 活动集合只取事件里的快照，避免提前清掉结果尚未投影的后续应用。
+ */
+internal fun HeliumState.applyThawEvent(
+    event: ThawProgressTracker.Event,
+    store: ManagedStore.Snapshot?,
+): HeliumState {
+    var next = copy(
+        thawingPkgs = event.activePackages,
+        freezeFailedPkgs = freezeFailedPkgs - event.activePackages - setOfNotNull(event.finishedPackage),
+    )
+    if (store != null) {
+        val view = ManagedView.build(HiddenSet(hidden), store, missingEntries.map { it.packageName }.toSet())
+        next = next.withStore(view, store, freezeMethod, channel)
+    }
+    return next
+}
+
+/**
+ * 带进度追踪执行批量/全部解冻；无论如何退出都撤销本批次遗留的计数。
+ */
+internal fun thawWithTracker(
+    tracker: ThawProgressTracker,
+    execute: (BatchThaw.ProgressListener) -> BatchThaw.BatchOutcome,
+): BatchThaw.BatchOutcome {
+    val outstanding = LinkedHashSet<String>()
+    return try {
+        execute(object : BatchThaw.ProgressListener {
+            override fun onBatchStarting(targetPackages: List<String>) {
+                outstanding.addAll(targetPackages)
+                tracker.markStarting(targetPackages)
+            }
+
+            override fun onPackageFinished(pkg: String, outcome: BatchThaw.ItemOutcome?) {
+                if (outstanding.remove(pkg)) tracker.markFinished(pkg, outcome)
+            }
+        })
+    } finally {
+        tracker.clearPackages(outstanding)
+    }
+}
+
+/**
+ * 批量/全部解冻外层：普通异常转为空结果后照常收尾；取消原样抛出；忙碌状态总是复位。
+ */
+internal suspend fun guardedBatchThaw(
+    run: suspend () -> BatchThaw.BatchOutcome,
+    onError: (Throwable) -> Unit,
+    reset: () -> Unit,
+    finish: (BatchThaw.BatchOutcome) -> Unit,
+) {
+    val outcome = try {
+        run()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        onError(e)
+        BatchThaw.BatchOutcome(emptyList(), batchError = e.message ?: e.javaClass.simpleName)
+    } finally {
+        reset()
+    }
+    finish(outcome)
+}
+
+/**
+ * 持有 [operations] 执行对账/刷新；批量解冻进行中则让出锁并推迟到其结束。
+ * 批量解冻在同一把锁内执行，两者因此双向串行。
+ */
+internal suspend fun <T> withLockOutsideBatchThaw(
+    operations: Mutex,
+    state: StateFlow<HeliumState>,
+    block: suspend () -> T,
+): T {
+    while (true) {
+        state.first { !it.batchThawing }
+        operations.lock()
+        try {
+            if (!state.value.batchThawing) return block()
+        } finally {
+            operations.unlock()
+        }
+    }
 }

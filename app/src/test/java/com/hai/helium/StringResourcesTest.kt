@@ -92,9 +92,36 @@ class StringResourcesTest {
 
     @Test
     fun connectingAndFreezeBadgeStringsExistInBothLocales() {
-        for (key in listOf("value_connecting", "badge_freezing_desc", "badge_freeze_failed_desc")) {
+        for (key in listOf("value_connecting", "badge_freezing_desc", "badge_freeze_failed_desc", "badge_thawing_desc")) {
             assertTrue(key, english[key]?.isNotBlank() == true)
             assertTrue(key, chinese[key]?.isNotBlank() == true)
+        }
+    }
+
+    @Test
+    fun batchThawStringsMatchPlaceholdersInBothLocales() {
+        val expected = mapOf(
+            "batch_thaw_selected_count" to listOf("%1\$d"),
+            "batch_thaw_confirm_action" to listOf("%1\$d"),
+            "thaw_all_confirm_body" to listOf("%1\$d"),
+            "thaw_all_confirm_body_with_skipped" to listOf("%1\$d", "%2\$d"),
+            "batch_thaw_done_success" to listOf("%1\$d"),
+            "batch_thaw_done_partial" to listOf("%1\$d", "%2\$d"),
+            "batch_thaw_done_none_succeeded" to listOf("%1\$d"),
+            "batch_thaw_details_summary" to listOf("%1\$d", "%2\$d"),
+            "batch_thaw_done_already_thawed" to emptyList(),
+            "menu_thaw_all" to emptyList(),
+            "long_press_batch_thaw" to emptyList(),
+            "batch_thaw_done_error" to emptyList(),
+            "batch_thaw_done_enroll_warning" to listOf("%1\$d", "%2\$d"),
+            "batch_thaw_reason_enroll_failed" to emptyList(),
+        )
+        for ((key, placeholders) in expected) {
+            for (value in listOf(english.getValue(key), chinese.getValue(key))) {
+                val actual = Regex("%[0-9]+\\$[ds]").findAll(value).map { it.value }.toList()
+                assertTrue(key, value.isNotBlank())
+                assertEquals(key, placeholders, actual)
+            }
         }
     }
 

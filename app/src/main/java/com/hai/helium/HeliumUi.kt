@@ -51,6 +51,8 @@ import androidx.core.content.edit
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.hai.helium.action.ActionStatus
+import com.hai.helium.action.BatchThaw
 import com.hai.helium.action.SwitchFreezeMethod
 import com.hai.helium.action.ThawAndOpen
 import com.hai.helium.auth.AuthSettings
@@ -117,6 +119,46 @@ internal fun HeliumApp(
     }
     var pendingThawFailure by remember { mutableStateOf<ThawFailureDialog?>(null) }
     val reload = { model.refresh(application, simulation, enumerate = true) }
+    // 结果由 ViewModel 持有，展示完（或详情关闭）才消费；旋转后由当前界面的 Snackbar 重新展示。
+    val batchOutcome by model.pendingBatchThawOutcome.collectAsState()
+    var showBatchThawDetails by rememberSaveable { mutableStateOf(false) }
+    val batchSummary = batchOutcome?.let { batch ->
+        BatchThawReducers.buildSummary(batch) { pkg ->
+            TrampolineFailure.appName(application, pkg, state.managed[pkg]?.label)
+        }
+    }
+    LaunchedEffect(batchOutcome) {
+        val batch = batchOutcome ?: return@LaunchedEffect
+        val summary = batchSummary ?: return@LaunchedEffect
+        if (showBatchThawDetails) return@LaunchedEffect
+        val message = when (summary.feedback) {
+            BatchThawFeedback.BATCH_ERROR -> application.getString(R.string.batch_thaw_done_error)
+            BatchThawFeedback.PARTIAL -> application.getString(
+                R.string.batch_thaw_done_partial, summary.succeededCount, summary.issueItems.size)
+            BatchThawFeedback.NONE_SUCCEEDED ->
+                application.getString(R.string.batch_thaw_done_none_succeeded, summary.issueItems.size)
+            BatchThawFeedback.ENROLL_WARNING -> application.getString(
+                R.string.batch_thaw_done_enroll_warning, summary.succeededCount, summary.warningItems.size)
+            BatchThawFeedback.SUCCESS ->
+                application.getString(R.string.batch_thaw_done_success, summary.succeededCount)
+            BatchThawFeedback.ALREADY_THAWED -> application.getString(R.string.batch_thaw_done_already_thawed)
+            BatchThawFeedback.NONE -> null
+        }
+        if (message != null) {
+            val hasDetails = summary.issueItems.isNotEmpty() || summary.warningItems.isNotEmpty()
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(
+                message = message,
+                actionLabel = if (hasDetails) application.getString(R.string.batch_thaw_view_details) else null,
+                duration = if (hasDetails) SnackbarDuration.Long else SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                showBatchThawDetails = true
+                return@LaunchedEffect
+            }
+        }
+        model.consumeBatchThawOutcome(batch)
+    }
     fun requestThaw(managed: ManagedEntry, consent: ChannelManager.OneShotConsent? = null) {
         model.thawAndOpen(application, simulation, managed, consent) { out ->
             if (out.status == ThawAndOpen.Status.OPENED || out.status == ThawAndOpen.Status.CANCELLED) {
@@ -144,6 +186,25 @@ internal fun HeliumApp(
     }
 
     HeliumTheme(dark) {
+        batchSummary?.takeIf { showBatchThawDetails }?.let { summary ->
+            val dismissDetails = {
+                showBatchThawDetails = false
+                batchOutcome?.let(model::consumeBatchThawOutcome)
+                Unit
+            }
+            BatchThawDetailsDialog(
+                summary = summary,
+                onDismiss = dismissDetails,
+                onAction = { target ->
+                    dismissDetails()
+                    when (target) {
+                        ChannelActionTarget.SETTINGS -> nav.navigate(SettingsRoute) { launchSingleTop = true }
+                        ChannelActionTarget.AUTH_GUIDE -> nav.navigate(AuthGuideRoute) { launchSingleTop = true }
+                        ChannelActionTarget.NONE -> Unit
+                    }
+                },
+            )
+        }
         pendingThawFailure?.let { (entry, feedback, rejection) ->
             val dismiss = { pendingThawFailure = null }
             val action = feedback.action()
@@ -243,6 +304,12 @@ internal fun HeliumApp(
                             reload = reload,
                             open = { entry -> launchApp(entry)?.let(notify) },
                             onThawAndOpen = { requestThaw(it) },
+                            onBatchThaw = { pkgs ->
+                                model.batchThaw(application, simulation, pkgs)
+                            },
+                            onThawAll = { targets, preSkipped ->
+                                model.thawAll(application, simulation, targets, preSkipped)
+                            },
                             onRefreezeAll = {
                                 model.refreezeAll(application, simulation) { batch ->
                                     if (batch.failed > 0) {
@@ -1312,6 +1379,96 @@ internal object Symbol {
     val EyeOff = symbol("Stash", "M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7M2 4.27l2.28 2.28.46.46A11.8 11.8 0 0 0 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2m4.31-.78 3.15 3.15.02-.16c0-1.66-1.34-3-3-3z")
     val SwapHoriz = symbol("Mismatch", "M6.99 11 3 15l3.99 4v-3H14v-2H6.99zM21 9l-3.99-4v3H10v2h7.01v3z")
     val Schedule = symbol("Schedule", "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2M12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8m.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z")
+    val LockOpen = symbol("Thaw", "M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2m6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m0 12H6V10h12z")
+}
+
+@Composable
+private fun BatchThawDetailsDialog(
+    summary: BatchThawSummary,
+    onDismiss: () -> Unit,
+    onAction: (ChannelActionTarget) -> Unit,
+) {
+    val context = LocalContext.current
+    val confirmLabel = when (summary.channelActionTarget) {
+        ChannelActionTarget.SETTINGS -> stringResource(R.string.batch_thaw_go_settings)
+        ChannelActionTarget.AUTH_GUIDE -> stringResource(R.string.fab_go_auth)
+        ChannelActionTarget.NONE -> stringResource(R.string.close)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.batch_thaw_details_title)) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(R.string.batch_thaw_details_summary, summary.succeededCount, summary.issueItems.size),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                summary.warningItems.forEach { item ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(item.label, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            stringResource(R.string.batch_thaw_reason_enroll_failed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                summary.issueItems.forEach { item ->
+                    val reason = resolveBatchThawIssueReason(context, item)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(item.label, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAction(summary.channelActionTarget) }) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = if (summary.channelActionTarget != ChannelActionTarget.NONE) {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        } else null,
+    )
+}
+
+private fun resolveBatchThawIssueReason(
+    context: android.content.Context,
+    item: BatchThawSummaryItem,
+): String {
+    item.undoRejection?.let { return ThawChannelMessage.forRejection(it).resolve(context) }
+    return when (item.skipReason) {
+        BatchThaw.SkipReason.CHANNEL_UNSUPPORTED -> context.getString(R.string.batch_thaw_reason_channel_unsupported)
+        BatchThaw.SkipReason.CHANNEL_UNAVAILABLE -> context.getString(R.string.batch_thaw_reason_channel_unavailable)
+        BatchThaw.SkipReason.STATE_UNKNOWN -> context.getString(R.string.batch_thaw_reason_state_unknown)
+        BatchThaw.SkipReason.IN_FLIGHT_INTENT -> context.getString(R.string.batch_thaw_reason_in_flight)
+        BatchThaw.SkipReason.TARGET_MISSING -> context.getString(R.string.batch_thaw_reason_missing)
+        BatchThaw.SkipReason.ALREADY_THAWED -> context.getString(R.string.batch_thaw_reason_already_thawed)
+        BatchThaw.SkipReason.NO_LONGER_MANAGED -> context.getString(R.string.batch_thaw_reason_missing)
+        null -> when (item.actionStatus) {
+            ActionStatus.READ_ONLY_STORE -> context.getString(R.string.batch_thaw_reason_read_only)
+            ActionStatus.TIMEOUT -> context.getString(R.string.batch_thaw_reason_timeout)
+            ActionStatus.CHANNEL_LOST -> context.getString(R.string.batch_thaw_reason_channel_lost)
+            ActionStatus.UNKNOWN -> context.getString(R.string.batch_thaw_reason_state_unknown)
+            ActionStatus.UNSUPPORTED -> context.getString(R.string.batch_thaw_reason_channel_unsupported)
+            ActionStatus.TARGET_MISSING -> context.getString(R.string.batch_thaw_reason_missing)
+            else -> context.getString(R.string.batch_thaw_reason_failed)
+        }
+    }
 }
 
 private fun symbol(name: String, commands: String, autoMirror: Boolean = false): ImageVector =

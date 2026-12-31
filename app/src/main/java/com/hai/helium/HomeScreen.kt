@@ -6,6 +6,7 @@
 package com.hai.helium
 
 import android.graphics.drawable.AdaptiveIconDrawable
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -27,6 +28,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -54,6 +57,7 @@ import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -69,9 +73,13 @@ import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
+import com.hai.helium.action.BatchThaw
+import com.hai.helium.action.ThawChannelMessage
+import com.hai.helium.exec.UserResolver
 import com.hai.helium.exec.ChannelAvailability
 import com.hai.helium.managed.FreezeMethod
 import com.hai.helium.managed.ManagedEntry
+import com.hai.helium.managed.ThawableTargets
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,6 +95,8 @@ internal fun HomeScreen(
     reload: () -> Unit,
     open: (AppEntry) -> Unit,
     onThawAndOpen: (ManagedEntry) -> Unit = {},
+    onBatchThaw: (List<String>) -> Unit = {},
+    onThawAll: (List<String>, List<BatchThaw.ItemOutcome>) -> Unit = { _, _ -> },
     onRefreezeAll: () -> Unit = {},
     onPinShortcut: (AppEntry) -> Unit = {},
     onForceStop: (AppEntry) -> Unit = {},
@@ -98,7 +108,9 @@ internal fun HomeScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var showNoChannelDialog by rememberSaveable { mutableStateOf(false) }
+    var showThawAllConfirm by rememberSaveable { mutableStateOf(false) }
     var forceStopTarget by remember { mutableStateOf<AppEntry?>(null) }
+    var selection by remember { mutableStateOf(BatchThawSelectionState()) }
     val orderedApps = rememberAppOrder(state.apps)
     val appByPkg = remember(orderedApps) { orderedApps.associateBy { it.packageName } }
 
@@ -115,6 +127,25 @@ internal fun HomeScreen(
             .filter { (app, _) -> app.app.searchKey().contains(query.trim(), ignoreCase = true) }
     }
     val hasAnyApp = !state.zones.isEmpty()
+
+    val missingPkgSet = remember(state.missingEntries) {
+        state.missingEntries.mapTo(HashSet()) { it.packageName }
+    }
+    val thawPlan = remember(state.zones, missingPkgSet, state.channel, state.unresolvedIntentPkgs) {
+        ThawableTargets.classifyEntries(
+            entries = state.zones.frozen,
+            missingPkgs = missingPkgSet,
+            channel = state.channel,
+            unresolvedIntentPkgs = state.unresolvedIntentPkgs,
+            userId = UserResolver.resolveCurrentUserId(),
+        )
+    }
+    val selectablePkgs = remember(thawPlan) { thawPlan.selectablePackages }
+    val visibleSelectablePkgs = remember(frozenEntries, selectablePkgs) {
+        frozenEntries.mapNotNullTo(LinkedHashSet()) { (app, _) ->
+            app.packageName.takeIf { it in selectablePkgs }
+        }
+    }
 
     val methodUnavailable = remember(state.freezeMethod, state.channel) {
         HomeStateReducer.isMethodUnavailable(state.freezeMethod, state.channel)
@@ -133,12 +164,44 @@ internal fun HomeScreen(
         frameworkConnecting = state.framework.connecting,
     )
     val channelProbing = state.channel.availability == ChannelAvailability.UNKNOWN_PROBING
+    val batchBusy = state.batchThawing || state.thawingPkgs.isNotEmpty()
+    val anyBusy = state.refreezing || batchBusy || state.saving || state.reconciling ||
+        state.switchBusy || state.thawingPkg != null || channelProbing
 
-    val fabState = remember(state.zones, state.pendingCount, state.refreezing, state.saving, state.reconciling, state.channel, state.freezeMethod) {
+    val thawEntryState = remember(state.zones, thawPlan, anyBusy, state.storeReadOnly, state.channel) {
+        BatchThawReducers.computeThawEntryState(
+            zones = state.zones,
+            plan = thawPlan,
+            busy = anyBusy,
+            storeReadOnly = state.storeReadOnly,
+            channel = state.channel,
+        )
+    }
+    val thawDisabledReasonText = (thawEntryState as? ThawEntryState.Disabled)?.reason?.let {
+        thawDisabledReasonLabel(it)
+    }
+
+    LaunchedEffect(selectablePkgs, anyBusy, state.storeReadOnly) {
+        if (selection.active) {
+            selection = if (anyBusy || state.storeReadOnly || selectablePkgs.isEmpty()) {
+                selection.exit()
+            } else {
+                selection.reconcile(selectablePkgs)
+            }
+        }
+    }
+    BackHandler(enabled = selection.active) {
+        selection = selection.exit()
+    }
+
+    val fabState = remember(
+        state.zones, state.pendingCount, state.refreezing, batchBusy,
+        state.saving, state.reconciling, state.channel, state.freezeMethod,
+    ) {
         HomeStateReducer.computeFabState(
             zones = state.zones,
             pendingCount = state.pendingCount,
-            busy = state.refreezing || state.saving || state.reconciling || channelProbing,
+            busy = state.refreezing || batchBusy || state.saving || state.reconciling || channelProbing,
             channel = state.channel,
             globalMethod = state.freezeMethod,
         )
@@ -166,24 +229,88 @@ internal fun HomeScreen(
         }
         val margin = if (maxWidth >= 600.dp) 24.dp else 16.dp
         Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = margin, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                HeliumSearch(query, { query = it }, stringResource(R.string.search_hidden), 56.dp,
-                    Modifier.weight(1f).testTag("search_hidden"))
-                Spacer(Modifier.width(8.dp))
-                FilledTonalIconButton(
-                    onClick = { manage(false) },
-                    modifier = modifier.testTag("manage_btn"),
+            if (selection.active) {
+                val allVisibleSelected = selection.isAllVisibleSelected(visibleSelectablePkgs)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                        .padding(horizontal = margin)
+                        .testTag("batch_thaw_selection_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Symbol.Checklist, stringResource(R.string.manage_apps_title))
+                    IconButton(
+                        onClick = { selection = selection.exit() },
+                        modifier = Modifier.testTag("batch_thaw_exit_btn"),
+                    ) {
+                        Icon(Symbol.Close, stringResource(R.string.batch_thaw_exit_desc))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        stringResource(R.string.batch_thaw_selected_count, selection.selected.size),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = { selection = selection.toggleSelectAll(visibleSelectablePkgs) },
+                        enabled = visibleSelectablePkgs.isNotEmpty(),
+                        modifier = Modifier.testTag("batch_thaw_select_all_btn"),
+                    ) {
+                        Text(
+                            stringResource(
+                                if (allVisibleSelected) R.string.batch_thaw_deselect_all
+                                else R.string.batch_thaw_select_all,
+                            ),
+                        )
+                    }
                 }
-                HeliumMenu { dismiss ->
-                    HomeMenuItem(R.string.status_title, Symbol.RuntimeStatus) { dismiss(); onStatus() }
-                    HomeMenuItem(R.string.reload, Symbol.Refresh) { dismiss(); reload() }
-                    HomeMenuItem(R.string.settings, Symbol.Settings) { dismiss(); onSettings() }
-                    HomeMenuItem(R.string.about, Symbol.Info) { dismiss(); onAbout() }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = margin, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HeliumSearch(query, { query = it }, stringResource(R.string.search_hidden), 56.dp,
+                        Modifier.weight(1f).testTag("search_hidden"))
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalIconButton(
+                        onClick = { manage(false) },
+                        enabled = !batchBusy,
+                        modifier = modifier.testTag("manage_btn"),
+                    ) {
+                        Icon(Symbol.Checklist, stringResource(R.string.manage_apps_title))
+                    }
+                    HeliumMenu { dismiss ->
+                        val thawAllEnabled = thawEntryState is ThawEntryState.Enabled ||
+                            thawEntryState is ThawEntryState.ClickableNoChannel
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(stringResource(R.string.menu_thaw_all))
+                                    if (thawDisabledReasonText != null) {
+                                        Text(
+                                            thawDisabledReasonText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            },
+                            leadingIcon = { Icon(Symbol.LockOpen, null, Modifier.size(20.dp)) },
+                            enabled = thawAllEnabled,
+                            onClick = {
+                                dismiss()
+                                when (thawEntryState) {
+                                    is ThawEntryState.Enabled -> showThawAllConfirm = true
+                                    is ThawEntryState.ClickableNoChannel -> showNoChannelDialog = true
+                                    is ThawEntryState.Disabled -> Unit
+                                }
+                            },
+                        )
+                        HomeMenuItem(R.string.status_title, Symbol.RuntimeStatus) { dismiss(); onStatus() }
+                        HomeMenuItem(R.string.reload, Symbol.Refresh) { dismiss(); reload() }
+                        HomeMenuItem(R.string.settings, Symbol.Settings) { dismiss(); onSettings() }
+                        HomeMenuItem(R.string.about, Symbol.Info) { dismiss(); onAbout() }
+                    }
                 }
             }
             PullToRefreshBox(
@@ -240,7 +367,14 @@ internal fun HomeScreen(
                                         addedOrder = addedOrder,
                                         state = state,
                                         tapBlocked = false,
+                                        inFrozenZone = false,
+                                        selection = selection,
+                                        thawPlan = thawPlan,
+                                        thawEntryState = thawEntryState,
+                                        thawDisabledReason = thawDisabledReasonText,
                                         onTap = { app, _ -> open(app) },
+                                        onToggleSelect = {},
+                                        onEnterBatchThaw = {},
                                         onPinShortcut = onPinShortcut,
                                         onForceStopRequest = { forceStopTarget = it },
                                     )
@@ -279,8 +413,23 @@ internal fun HomeScreen(
                                         reduceMotion = reducedMotion,
                                         addedOrder = addedOrder,
                                         state = state,
-                                        tapBlocked = state.reconciling,
+                                        tapBlocked = state.reconciling || batchBusy,
+                                        inFrozenZone = true,
+                                        selection = selection,
+                                        thawPlan = thawPlan,
+                                        thawEntryState = thawEntryState,
+                                        thawDisabledReason = thawDisabledReasonText,
                                         onTap = { _, managed -> onThawAndOpen(managed) },
+                                        onToggleSelect = { pkg -> selection = selection.toggle(pkg, selectablePkgs) },
+                                        onEnterBatchThaw = { pkg ->
+                                            when (thawEntryState) {
+                                                is ThawEntryState.Enabled ->
+                                                    selection = selection.enter(pkg, selectablePkgs)
+                                                is ThawEntryState.ClickableNoChannel ->
+                                                    showNoChannelDialog = true
+                                                is ThawEntryState.Disabled -> Unit
+                                            }
+                                        },
                                         onPinShortcut = onPinShortcut,
                                         onForceStopRequest = { forceStopTarget = it },
                                     )
@@ -292,7 +441,31 @@ internal fun HomeScreen(
             }
         }
 
-        if (fabState !is FabState.Hidden) {
+        if (selection.active) {
+            val selectedCount = selection.selected.size
+            val confirmEnabled = selectedCount > 0 && !anyBusy
+            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+                Button(
+                    onClick = {
+                        val orderedTargets = thawPlan.selectable
+                            .map { it.packageName }
+                            .filter { it in selection.selected }
+                        selection = selection.exit()
+                        if (orderedTargets.isNotEmpty()) {
+                            onBatchThaw(orderedTargets)
+                        }
+                    },
+                    enabled = confirmEnabled,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                    modifier = Modifier.testTag("batch_thaw_confirm_btn"),
+                ) {
+                    Icon(Symbol.LockOpen, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.batch_thaw_confirm_action, selectedCount))
+                }
+            }
+        } else if (fabState !is FabState.Hidden) {
             Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
                 OneClickFab(
                     fabState = fabState,
@@ -301,6 +474,44 @@ internal fun HomeScreen(
                             is FabState.Enabled -> onRefreezeAll()
                             is FabState.ClickableNoChannel -> showNoChannelDialog = true
                             else -> Unit
+                        }
+                    },
+                )
+            }
+        }
+
+        if (showThawAllConfirm) {
+            val enabledState = thawEntryState as? ThawEntryState.Enabled
+            if (enabledState == null) {
+                showThawAllConfirm = false
+            } else {
+                val body = if (enabledState.skippedCount > 0) {
+                    stringResource(
+                        R.string.thaw_all_confirm_body_with_skipped,
+                        enabledState.thawableCount,
+                        enabledState.skippedCount,
+                    )
+                } else {
+                    stringResource(R.string.thaw_all_confirm_body, enabledState.thawableCount)
+                }
+                AlertDialog(
+                    onDismissRequest = { showThawAllConfirm = false },
+                    title = { Text(stringResource(R.string.thaw_all_confirm_title)) },
+                    text = { Text(body) },
+                    confirmButton = {
+                        Button(onClick = {
+                            showThawAllConfirm = false
+                            onThawAll(
+                                thawPlan.selectable.map { it.packageName },
+                                thawPlan.restrictedForThawAll.map { BatchThaw.ItemOutcome.fromIneligible(it) },
+                            )
+                        }) {
+                            Text(stringResource(R.string.thaw_all_confirm_action))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showThawAllConfirm = false }) {
+                            Text(stringResource(R.string.dialog_cancel))
                         }
                     },
                 )
@@ -355,11 +566,19 @@ private fun ZoneGridRow(
     addedOrder: Map<String, Int>,
     state: HeliumState,
     tapBlocked: Boolean,
+    inFrozenZone: Boolean,
+    selection: BatchThawSelectionState,
+    thawPlan: ThawableTargets.Plan,
+    thawEntryState: ThawEntryState,
+    thawDisabledReason: String?,
     onTap: (AppEntry, ManagedEntry) -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onEnterBatchThaw: (String) -> Unit,
     onPinShortcut: (AppEntry) -> Unit,
     onForceStopRequest: (AppEntry) -> Unit,
 ) {
     val shape = if (last) RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) else RoundedCornerShape(0.dp)
+    val selectablePkgs = remember(thawPlan) { thawPlan.selectablePackages }
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, shape)
             .padding(bottom = if (last) 18.dp else 18.dp),
@@ -375,8 +594,12 @@ private fun ZoneGridRow(
                     autoFreeze = state.autoFreeze,
                     freezingPkgs = state.freezingPkgs,
                     freezeFailedPkgs = state.freezeFailedPkgs,
+                    thawingPkgs = state.thawingPkgs,
                 )
                 val desaturated = managed.frozen && managed.frozenBy == FreezeMethod.SUSPEND && !managed.thawed
+                val isSelectable = inFrozenZone && app.packageName in selectablePkgs
+                val isSelected = selection.active && isSelectable && app.packageName in selection.selected
+                val ineligible = if (inFrozenZone && !isSelectable) thawPlan.ineligible[app.packageName] else null
                 Box(Modifier.weight(1f)) {
                     GridApp(
                         entry = app,
@@ -388,8 +611,17 @@ private fun ZoneGridRow(
                         showTwoLines = showTwoLines,
                         reduceMotion = reduceMotion,
                         tapBlocked = tapBlocked,
+                        inFrozenZone = inFrozenZone,
+                        selectionActive = selection.active,
+                        isSelectable = isSelectable,
+                        isSelected = isSelected,
+                        ineligible = ineligible,
+                        thawEntryState = thawEntryState,
+                        thawDisabledReason = thawDisabledReason,
                         onSettled = {},
                         open = { onTap(app, managed) },
+                        onToggleSelect = { onToggleSelect(app.packageName) },
+                        onEnterBatchThaw = { onEnterBatchThaw(app.packageName) },
                         protection = state.protection,
                         onPinShortcut = { onPinShortcut(app) },
                         onForceStopRequest = { onForceStopRequest(app) },
@@ -541,8 +773,17 @@ private fun GridApp(
     showTwoLines: Boolean,
     reduceMotion: Boolean,
     tapBlocked: Boolean,
+    inFrozenZone: Boolean,
+    selectionActive: Boolean,
+    isSelectable: Boolean,
+    isSelected: Boolean,
+    ineligible: ThawableTargets.Eligibility.Ineligible?,
+    thawEntryState: ThawEntryState,
+    thawDisabledReason: String?,
     onSettled: () -> Unit,
     open: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onEnterBatchThaw: () -> Unit,
     protection: com.hai.helium.managed.ProtectedPackages.ProtectionSnapshot,
     onPinShortcut: () -> Unit,
     onForceStopRequest: () -> Unit,
@@ -575,20 +816,64 @@ private fun GridApp(
     val label = stringResource(R.string.home_open_app, entry.app.label)
     val pinLabel = stringResource(R.string.long_press_add_shortcut)
     val forceStopLabel = stringResource(R.string.long_press_force_stop)
+    val batchThawLabel = stringResource(R.string.long_press_batch_thaw)
     val protectedReason = stringResource(R.string.long_press_force_stop_protected)
-    val menuState = remember(entry.packageName, entry.app.type, protection, protectedReason) {
-        LongPressActions.menuState(entry.packageName, entry.app.type == AppType.SYSTEM, protection, protectedReason)
+    val menuState = remember(
+        entry.packageName, entry.app.type, protection, protectedReason,
+        inFrozenZone, thawEntryState, thawDisabledReason,
+    ) {
+        LongPressActions.menuState(
+            pkg = entry.packageName,
+            isSystemApp = entry.app.type == AppType.SYSTEM,
+            protection = protection,
+            disabledReason = protectedReason,
+            inFrozenZone = inFrozenZone,
+            thawEntryState = thawEntryState,
+            thawDisabledReason = thawDisabledReason,
+        )
     }
     var menuOpen by remember { mutableStateOf(false) }
     val badgeDescription = when (badge) {
+        CellBadge.THAWING -> stringResource(R.string.badge_thawing_desc)
         CellBadge.FREEZING -> stringResource(R.string.badge_freezing_desc)
         CellBadge.FREEZE_FAILED -> stringResource(R.string.badge_freeze_failed_desc)
         else -> null
     }
-    val canOpen = !departing && !tapBlocked && badge != CellBadge.THAWING && badge != CellBadge.FREEZING &&
+    val ineligibleReasonText = if (selectionActive && inFrozenZone && !isSelectable && ineligible != null) {
+        ineligibleReasonLabel(ineligible)
+    } else null
+    val canOpen = !selectionActive && !departing && !tapBlocked &&
+        badge != CellBadge.THAWING && badge != CellBadge.FREEZING &&
         (newIndex == null || reduceMotion || travel.value == 0f)
-    Box {
-    Column(
+    val cellAlpha = when {
+        !selectionActive -> opacity.value
+        !inFrozenZone -> opacity.value * 0.38f
+        !isSelectable -> opacity.value * 0.45f
+        else -> opacity.value
+    }
+    val cellModifier = if (selectionActive) {
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .testTag("select_${entry.packageName}")
+            .clearAndSetSemantics {
+                contentDescription = entry.app.label
+                if (inFrozenZone && isSelectable) {
+                    role = Role.Checkbox
+                    selected = isSelected
+                    onClick { onToggleSelect(); true }
+                } else {
+                    if (ineligibleReasonText != null) stateDescription = ineligibleReasonText
+                    disabled()
+                }
+            }
+            .then(
+                if (inFrozenZone && isSelectable) {
+                    Modifier.clickable(role = Role.Checkbox, onClick = onToggleSelect)
+                } else {
+                    Modifier
+                },
+            )
+            .graphicsLayer { alpha = cellAlpha }
+    } else {
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .testTag("open_${entry.packageName}")
             .clearAndSetSemantics {
@@ -603,6 +888,9 @@ private fun GridApp(
                 }
                 customActions = buildList {
                     add(CustomAccessibilityAction(pinLabel) { onPinShortcut(); true })
+                    if (menuState.showBatchThaw && menuState.canBatchThaw) {
+                        add(CustomAccessibilityAction(batchThawLabel) { onEnterBatchThaw(); true })
+                    }
                     if (menuState.canForceStop) {
                         add(CustomAccessibilityAction(forceStopLabel) { onForceStopRequest(); true })
                     }
@@ -615,7 +903,11 @@ private fun GridApp(
                 hapticFeedbackEnabled = true,
                 onClick = open,
             )
-            .graphicsLayer { alpha = opacity.value },
+            .graphicsLayer { alpha = cellAlpha }
+    }
+    Box {
+    Column(
+        cellModifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -648,8 +940,33 @@ private fun GridApp(
                     )
                 }
             }
-            // 右下 18dp 状态徽记（在图标范围内）
-            if (badge != CellBadge.NONE) {
+            // 右下 18dp 状态徽记或选择勾选标记（在图标范围内）
+            if (selectionActive && inFrozenZone && isSelectable) {
+                val colors = MaterialTheme.colorScheme
+                Box(
+                    Modifier.align(Alignment.BottomEnd).size(20.dp)
+                        .background(
+                            if (isSelected) colors.primary else colors.surfaceContainerHigh,
+                            CircleShape,
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isSelected) colors.primary else colors.outline,
+                            shape = CircleShape,
+                        )
+                        .testTag("select_mark_${entry.packageName}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            Symbol.Check,
+                            null,
+                            Modifier.size(13.dp),
+                            tint = colors.onPrimary,
+                        )
+                    }
+                }
+            } else if (badge != CellBadge.NONE) {
                 CellStatusBadge(
                     badge,
                     reduceMotion,
@@ -667,6 +984,18 @@ private fun GridApp(
             textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
             maxLines = if (showTwoLines) 2 else 1, overflow = TextOverflow.Ellipsis,
         )
+        if (ineligibleReasonText != null) {
+            Text(
+                ineligibleReasonText,
+                Modifier.widthIn(max = 84.dp).padding(horizontal = 2.dp)
+                    .clearAndSetSemantics { },
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
     DropdownMenu(
         expanded = menuOpen,
@@ -679,6 +1008,27 @@ private fun GridApp(
                 onPinShortcut()
             },
         )
+        if (menuState.showBatchThaw) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(batchThawLabel)
+                        menuState.batchThawDisabledReason?.let { reason ->
+                            Text(
+                                reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                enabled = menuState.canBatchThaw,
+                onClick = {
+                    menuOpen = false
+                    onEnterBatchThaw()
+                },
+            )
+        }
         DropdownMenuItem(
             text = {
                 Column {
@@ -983,4 +1333,28 @@ private fun VisibilityTransition(
     content: @Composable () -> Unit,
 ) {
     AnimatedVisibility(visible = visible, enter = enter, exit = exit) { content() }
+}
+
+@Composable
+private fun thawDisabledReasonLabel(reason: ThawDisabledReason): String = when (reason) {
+    ThawDisabledReason.BUSY -> stringResource(R.string.thaw_disabled_busy)
+    ThawDisabledReason.READ_ONLY -> stringResource(R.string.thaw_disabled_read_only)
+    ThawDisabledReason.NO_FROZEN_APPS -> stringResource(R.string.thaw_disabled_no_frozen)
+    ThawDisabledReason.ALL_ALREADY_THAWED -> stringResource(R.string.thaw_disabled_all_thawed)
+    ThawDisabledReason.CHANNEL_RESTRICTED_OR_UNKNOWN -> stringResource(R.string.thaw_disabled_restricted)
+}
+
+@Composable
+private fun ineligibleReasonLabel(ineligible: ThawableTargets.Eligibility.Ineligible): String {
+    val context = LocalContext.current
+    ineligible.undoRejection?.let { return ThawChannelMessage.forRejection(it).resolve(context) }
+    return when (ineligible.reason) {
+        ThawableTargets.IneligibleReason.ALREADY_THAWED -> stringResource(R.string.batch_thaw_reason_already_thawed)
+        ThawableTargets.IneligibleReason.EXTERNALLY_THAWED -> stringResource(R.string.batch_thaw_reason_externally_thawed)
+        ThawableTargets.IneligibleReason.STATE_UNKNOWN -> stringResource(R.string.batch_thaw_reason_state_unknown)
+        ThawableTargets.IneligibleReason.IN_FLIGHT_INTENT -> stringResource(R.string.batch_thaw_reason_in_flight)
+        ThawableTargets.IneligibleReason.CHANNEL_UNSUPPORTED -> stringResource(R.string.batch_thaw_reason_channel_unsupported)
+        ThawableTargets.IneligibleReason.CHANNEL_UNAVAILABLE -> stringResource(R.string.batch_thaw_reason_channel_unavailable)
+        ThawableTargets.IneligibleReason.TARGET_MISSING -> stringResource(R.string.batch_thaw_reason_missing)
+    }
 }
