@@ -90,6 +90,14 @@ class StringResourcesTest {
         }
     }
 
+    @Test
+    fun connectingAndFreezeBadgeStringsExistInBothLocales() {
+        for (key in listOf("value_connecting", "badge_freezing_desc", "badge_freeze_failed_desc")) {
+            assertTrue(key, english[key]?.isNotBlank() == true)
+            assertTrue(key, chinese[key]?.isNotBlank() == true)
+        }
+    }
+
     private fun readStrings(directory: String): Map<String, String> {
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
             .parse(File("src/main/res/$directory/strings.xml"))

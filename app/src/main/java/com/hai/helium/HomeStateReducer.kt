@@ -6,6 +6,7 @@ import com.hai.helium.managed.AppliedState
 import com.hai.helium.managed.FreezeMethod
 import com.hai.helium.managed.HomeZones
 import com.hai.helium.managed.ManagedEntry
+import com.hai.helium.managed.ManagedStore
 import com.hai.helium.managed.ManagedView
 import com.hai.helium.managed.PendingFreeze
 
@@ -19,6 +20,8 @@ internal enum class CellBadge {
     UNKNOWN,
     EXTERNALLY_THAWED,
     CHANNEL_UNAVAILABLE,
+    FREEZING,
+    FREEZE_FAILED,
 }
 
 internal sealed class FabState {
@@ -82,11 +85,15 @@ internal object HomeStateReducer {
         thawingPkg: String?,
         channelReady: Boolean,
         autoFreeze: Boolean = false,
+        freezingPkgs: Set<String> = emptySet(),
+        freezeFailedPkgs: Set<String> = emptySet(),
     ): CellBadge {
         if (entry.packageName == thawingPkg) return CellBadge.THAWING
         if (!entry.frozen) return CellBadge.NONE
         return when {
+            entry.packageName in freezingPkgs -> CellBadge.FREEZING
             entry.applied == AppliedState.UNKNOWN -> CellBadge.UNKNOWN
+            entry.packageName in freezeFailedPkgs -> CellBadge.FREEZE_FAILED
             entry.applied == AppliedState.EXTERNALLY_THAWED -> CellBadge.EXTERNALLY_THAWED
             entry.thawed -> when {
                 !channelReady -> CellBadge.CHANNEL_UNAVAILABLE
@@ -109,21 +116,38 @@ internal object HomeStateReducer {
         systemScopeMissing: Boolean,
         injectedEmpty: Boolean,
         autoFreezeFailedCount: Int = 0,
+        frameworkConnecting: Boolean = false,
     ): HomeAlert? {
         if (loading) return null
+        val connecting = !frameworkConnected && frameworkConnecting
         return when {
             unconfirmed -> HomeAlert.UNCONFIRMED
             unknownCount > 0 -> HomeAlert.APP_STATE_UNKNOWN
             cannotThawCount > 0 -> HomeAlert.CANNOT_THAW
             methodUnavailable -> HomeAlert.METHOD_UNAVAILABLE
-            !frameworkConnected -> HomeAlert.DISCONNECTED
-            !synced -> HomeAlert.READ_FAILURE
+            !frameworkConnected && !connecting -> HomeAlert.DISCONNECTED
+            !synced && !connecting -> HomeAlert.READ_FAILURE
             systemScopeMissing -> HomeAlert.SCOPE
-            injectedEmpty -> HomeAlert.INJECTION
+            injectedEmpty && !connecting -> HomeAlert.INJECTION
             autoFreezeFailedCount > 0 -> HomeAlert.AUTO_FREEZE_FAILED
             else -> null
         }
     }
+
+    /**
+     * 可据以显示"正在冻结"的未完结 APPLY 意图。结果不明（UNKNOWN）的意图会长期保留，
+     * 不计入，否则图标会一直转且无法点击。
+     */
+    fun inFlightApplyPkgs(
+        store: ManagedStore.Snapshot,
+        abandonedIntentIds: Set<String> = emptySet(),
+    ): Set<String> =
+        // 只读存储或对账失败遗留的意图无法结清，不能让图标一直转。
+        if (store.isReadOnly) emptySet() else store.intents.filter {
+            it.step == "APPLY" && it.id !in abandonedIntentIds &&
+                (it.phase == ManagedStore.IntentPhase.INTENT || it.phase == ManagedStore.IntentPhase.ISSUED) &&
+                store.entries[it.pkg]?.applied != AppliedState.UNKNOWN
+        }.mapTo(LinkedHashSet()) { it.pkg }
 
     fun countUnknown(view: ManagedView?): Int =
         view?.activeEntries()?.count { it.applied == AppliedState.UNKNOWN } ?: 0
@@ -133,7 +157,11 @@ internal object HomeStateReducer {
 
     fun countCannotThaw(view: ManagedView?, channel: ChannelStatus): Int {
         if (view == null) return 0
-        return view.activeEntries().count { e ->
+        return countCannotThaw(view.activeEntries(), channel)
+    }
+
+    fun countCannotThaw(activeEntries: Collection<ManagedEntry>, channel: ChannelStatus): Int {
+        return activeEntries.count { e ->
             e.frozen && e.frozenBy != null && !e.thawed &&
                 (!channel.isReady() || channel.capabilities?.supports(e.frozenBy) != true)
         }

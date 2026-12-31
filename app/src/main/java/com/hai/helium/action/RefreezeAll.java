@@ -36,6 +36,16 @@ public final class RefreezeAll {
         }
     }
 
+    /** 逐包进度回调，均在执行线程触发。 */
+    public interface ProgressListener {
+        default void onBatchStarting(List<String> targetPackages) {}
+
+        default void onPackageStarting(String pkg) {}
+
+        /** result 为 null 表示批次异常中止，该目标未完成。 */
+        default void onPackageFinished(String pkg, ActionResult result) {}
+    }
+
     private final FreezeEngine engine;
 
     public RefreezeAll(FreezeEngine engine) {
@@ -48,20 +58,47 @@ public final class RefreezeAll {
                                 boolean forceStopOnFreeze,
                                 ProtectedPackages.ProtectionSnapshot protection,
                                 PrivilegedExecutor executor) {
+        return execute(view, userId, globalMethod, forceStopOnFreeze, protection, executor, null);
+    }
+
+    public BatchOutcome execute(ManagedView view,
+                                int userId,
+                                FreezeMethod globalMethod,
+                                boolean forceStopOnFreeze,
+                                ProtectedPackages.ProtectionSnapshot protection,
+                                PrivilegedExecutor executor,
+                                ProgressListener listener) {
+        ProgressListener progress = listener != null ? listener : new ProgressListener() {};
         List<ManagedEntry> targets = PendingFreeze.compute(view);
-        if (targets.isEmpty() || globalMethod == null) {
+        // 没有执行器时不派发，也不伪造逐包失败。
+        if (targets.isEmpty() || globalMethod == null || executor == null) {
             return new BatchOutcome(Collections.emptyList());
         }
-        List<ActionResult> results = new ArrayList<>(targets.size());
+        List<String> packages = new ArrayList<>(targets.size());
         for (ManagedEntry entry : targets) {
-            ActionResult res = engine.applyPending(
-                    entry.packageName,
-                    userId,
-                    globalMethod,
-                    forceStopOnFreeze,
-                    protection,
-                    executor);
-            results.add(res);
+            packages.add(entry.packageName);
+        }
+        progress.onBatchStarting(Collections.unmodifiableList(packages));
+        List<ActionResult> results = new ArrayList<>(targets.size());
+        int finished = 0;
+        try {
+            for (String pkg : packages) {
+                progress.onPackageStarting(pkg);
+                ActionResult res = engine.applyPending(
+                        pkg,
+                        userId,
+                        globalMethod,
+                        forceStopOnFreeze,
+                        protection,
+                        executor);
+                results.add(res);
+                finished++;
+                progress.onPackageFinished(pkg, res);
+            }
+        } finally {
+            for (int i = finished; i < packages.size(); i++) {
+                progress.onPackageFinished(packages.get(i), null);
+            }
         }
         return new BatchOutcome(results);
     }

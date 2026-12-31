@@ -67,4 +67,29 @@ public class ChannelSelectionTest {
         assertEquals(ChannelId.SHIZUKU_ADB, ChannelManager.resolveTargetChannel(undo, adbOnly, ChannelId.ROOT,
                 new ChannelManager.OneShotConsent(ChannelId.SHIZUKU_ADB)));
     }
+
+    @Test
+    public void autoStaysProbingOnlyWhileARootProbeIsInFlight() {
+        for (ChannelAvailability shizuku : new ChannelAvailability[] {
+                ChannelAvailability.SHIZUKU_NOT_RUNNING,
+                ChannelAvailability.SHIZUKU_NO_PERMISSION,
+                ChannelAvailability.SHIZUKU_NOT_INSTALLED}) {
+            ChannelStatus pending = ChannelManager.selectChannel(SettingsStore.ChannelPreference.AUTO,
+                    ChannelAvailability.UNKNOWN_PROBING, true, shizuku, -1);
+            assertEquals(ChannelAvailability.UNKNOWN_PROBING, pending.availability);
+            assertEquals(shizuku, pending.shizukuState);
+        }
+        ChannelStatus notProbing = ChannelManager.selectChannel(SettingsStore.ChannelPreference.AUTO,
+                ChannelAvailability.UNKNOWN_PROBING, false, ChannelAvailability.SHIZUKU_NOT_RUNNING, -1);
+        assertEquals(ChannelAvailability.SHIZUKU_NOT_RUNNING, notProbing.availability);
+        ChannelStatus granted = ChannelManager.selectChannel(SettingsStore.ChannelPreference.AUTO,
+                ChannelAvailability.READY, false, ChannelAvailability.SHIZUKU_NOT_RUNNING, -1);
+        assertEquals(ChannelAvailability.READY, granted.availability);
+        ChannelStatus denied = ChannelManager.selectChannel(SettingsStore.ChannelPreference.AUTO,
+                ChannelAvailability.ROOT_DENIED, false, ChannelAvailability.SHIZUKU_NOT_RUNNING, -1);
+        assertEquals(ChannelAvailability.ROOT_DENIED, denied.availability);
+        ChannelStatus explicit = ChannelManager.selectChannel(SettingsStore.ChannelPreference.SHIZUKU,
+                ChannelAvailability.UNKNOWN_PROBING, true, ChannelAvailability.SHIZUKU_NOT_RUNNING, -1);
+        assertEquals(ChannelAvailability.SHIZUKU_NOT_RUNNING, explicit.availability);
+    }
 }

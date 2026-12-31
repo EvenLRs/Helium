@@ -8,6 +8,7 @@ import com.hai.helium.managed.ChannelId
 import com.hai.helium.managed.FreezeMethod
 import com.hai.helium.managed.HomeZones
 import com.hai.helium.managed.ManagedEntry
+import com.hai.helium.managed.ManagedStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -84,5 +85,54 @@ class HomeStateReducerTest {
 
         val mismatch = ManagedEntry.builder("com.b").frozen(true).frozenBy(FreezeMethod.SUSPEND).build()
         assertEquals(CellBadge.MISMATCH, HomeStateReducer.selectCellBadge(mismatch, FreezeMethod.DISABLE, null, true))
+    }
+
+    @Test
+    fun freezingAndFailureBadgesFollowPriority() {
+        fun badge(
+            entry: ManagedEntry,
+            thawing: String? = null,
+            freezing: Boolean = false,
+            failed: Boolean = false,
+        ) = HomeStateReducer.selectCellBadge(
+            entry, FreezeMethod.DISABLE, thawing, channelReady = true,
+            freezingPkgs = if (freezing) setOf("a") else emptySet(),
+            freezeFailedPkgs = if (failed) setOf("a") else emptySet(),
+        )
+        fun frozen(applied: AppliedState) = ManagedEntry.builder("a").frozen(true)
+            .frozenBy(FreezeMethod.DISABLE).applied(applied).build()
+
+        val unknown = frozen(AppliedState.UNKNOWN)
+        assertEquals(CellBadge.THAWING, badge(unknown, thawing = "a", freezing = true, failed = true))
+        assertEquals(CellBadge.FREEZING, badge(unknown, freezing = true, failed = true))
+        assertEquals(CellBadge.UNKNOWN, badge(unknown, failed = true))
+        assertEquals(CellBadge.FREEZE_FAILED, badge(frozen(AppliedState.EXTERNALLY_THAWED), failed = true))
+        assertEquals(CellBadge.FREEZE_FAILED, badge(frozen(AppliedState.FROZEN), failed = true))
+
+        val notFrozen = ManagedEntry.builder("a").iconHidden(true).build()
+        assertEquals(CellBadge.NONE, badge(notFrozen, freezing = true, failed = true))
+    }
+
+    @Test
+    fun inFlightApplyIgnoresUnknownAndUndoIntents() {
+        fun intent(pkg: String, step: String, phase: ManagedStore.IntentPhase) = ManagedStore.IntentRecord(
+            "id-$pkg", null, null, step, pkg, 0, "DISABLE", null, FreezeMethod.DISABLE, "NORMAL",
+            ChannelId.ROOT, 0, 0L, 0L, phase,
+        )
+        val store = ManagedStore.Snapshot(
+            1, ManagedStore.StoreState.LOADED,
+            mapOf("unknown" to ManagedEntry.builder("unknown").frozen(true).applied(AppliedState.UNKNOWN).build()),
+            null,
+            listOf(
+                intent("intent", "APPLY", ManagedStore.IntentPhase.INTENT),
+                intent("issued", "APPLY", ManagedStore.IntentPhase.ISSUED),
+                intent("recheck", "APPLY", ManagedStore.IntentPhase.PENDING_RECHECK),
+                intent("done", "APPLY", ManagedStore.IntentPhase.COMMITTED),
+                intent("undo", "UNDO", ManagedStore.IntentPhase.ISSUED),
+                intent("unknown", "APPLY", ManagedStore.IntentPhase.ISSUED),
+            ),
+            null, null, null, null,
+        )
+        assertEquals(setOf("intent", "issued"), HomeStateReducer.inFlightApplyPkgs(store))
     }
 }

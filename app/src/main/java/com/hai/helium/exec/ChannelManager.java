@@ -247,6 +247,10 @@ public final class ChannelManager {
                 return;
             }
             epoch = ++rootProbeEpoch;
+            // 已发布的 Shizuku 不可用状态要退回"探测中"。
+            if (!currentStatus.isReady()) {
+                publishLocked(currentStatus.shizukuState, currentStatus.shizukuUid, "auto:initial-root-claim");
+            }
         }
         worker.execute(() -> {
             synchronized (statusLock) {
@@ -292,7 +296,8 @@ public final class ChannelManager {
     private ChannelStatus publishLocked(ChannelAvailability shizukuAvailability, int shizukuUid,
                                         String source) {
         SettingsStore.ChannelPreference preference = settings.getChannelPreference();
-        ChannelStatus next = selectChannel(preference, rootAvailability, shizukuAvailability, shizukuUid);
+        ChannelStatus next = selectChannel(preference, rootAvailability,
+                rootProbeEpoch != 0, shizukuAvailability, shizukuUid);
         currentStatus = next;
         if (BuildConfig.DEBUG) {
             Log.d("HeliumChannelDiag", "[ChannelManager] publish source=" + source
@@ -399,13 +404,14 @@ public final class ChannelManager {
                                               int shizukuUid) {
         ChannelAvailability root = rootReady ? ChannelAvailability.READY
                 : (rootDenied ? ChannelAvailability.ROOT_DENIED : ChannelAvailability.NO_ROOT);
-        return selectChannel(pref, root, shizukuAvail, shizukuUid);
+        return selectChannel(pref, root, false, shizukuAvail, shizukuUid);
     }
 
-    private static ChannelStatus selectChannel(SettingsStore.ChannelPreference pref,
-                                               ChannelAvailability root,
-                                               ChannelAvailability shizukuAvail,
-                                               int shizukuUid) {
+    static ChannelStatus selectChannel(SettingsStore.ChannelPreference pref,
+                                       ChannelAvailability root,
+                                       boolean rootProbeInFlight,
+                                       ChannelAvailability shizukuAvail,
+                                       int shizukuUid) {
         SettingsStore.ChannelPreference p = pref == null ? SettingsStore.ChannelPreference.AUTO : pref;
         ChannelAvailability sAvail = shizukuAvail == null ? ChannelAvailability.SHIZUKU_NOT_INSTALLED : shizukuAvail;
         boolean rootReady = root == ChannelAvailability.READY;
@@ -444,8 +450,10 @@ public final class ChannelManager {
                     Capabilities.fromUid(shizukuId, shizukuUid), shizukuId,
                     false, rootDenied, sAvail, shizukuUid, p);
         }
-        // 都不可用：按有意义的错误优先返回
-        ChannelAvailability reason = rootDenied
+        // 都不可用：按有意义的错误优先返回。Root 正在探测时仍算探测中，Shizuku 的不可用不代表没有通道。
+        ChannelAvailability reason = rootProbeInFlight && root == ChannelAvailability.UNKNOWN_PROBING
+                ? root
+                : rootDenied
                 ? ChannelAvailability.ROOT_DENIED
                 : (sAvail != ChannelAvailability.READY && sAvail != ChannelAvailability.SHIZUKU_NOT_INSTALLED
                 ? sAvail

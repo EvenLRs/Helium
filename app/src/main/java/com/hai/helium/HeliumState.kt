@@ -1,9 +1,7 @@
 package com.hai.helium
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
@@ -17,6 +15,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hai.helium.action.ActionOrchestrator
 import com.hai.helium.action.ForceStopAction
+import com.hai.helium.action.FreezeProgressTracker
 import com.hai.helium.action.FreezeEngine
 import com.hai.helium.action.OperationCoordinator
 import com.hai.helium.action.QuarantineTracker
@@ -24,6 +23,7 @@ import com.hai.helium.action.RefreezeAll
 import com.hai.helium.action.SwitchFreezeMethod
 import com.hai.helium.action.ThawAndOpen
 import com.hai.helium.action.TransitionPlanner
+import com.hai.helium.exec.ChannelAvailability
 import com.hai.helium.exec.ChannelManager
 import com.hai.helium.exec.ChannelStatus
 import com.hai.helium.exec.ExecResult
@@ -54,9 +54,11 @@ import com.hai.helium.shortcut.ShortcutTokenManager
 import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -75,6 +77,7 @@ internal data class FrameworkStatus(
     val injectedProcesses: List<String> = emptyList(),
     val injectedKnown: Boolean = false,
     val endpointsConfirmed: Boolean = false,
+    val connecting: Boolean = false,
 ) {
     val systemMissing get() = scope?.contains("system") == false
 }
@@ -118,6 +121,9 @@ internal data class HeliumState(
     val loading: Boolean = true,
     val refreshing: Boolean = false,
     val saving: Boolean = false,
+    val reconciling: Boolean = false,
+    val freezingPkgs: Set<String> = emptySet(),
+    val freezeFailedPkgs: Set<String> = emptySet(),
 ) {
     val hasAnyFrozenEntry: Boolean
         get() = managed.values.any { it.frozen }
@@ -150,13 +156,27 @@ internal class HeliumModel : ViewModel() {
     val state = mutableState.asStateFlow()
     private val mutableOutcome = MutableStateFlow<SaveOutcome?>(null)
     val outcome = mutableOutcome.asStateFlow()
+    @Volatile
     private var remoteUnavailable = false
+    private var remoteUnavailableGeneration = 0L
     private var simulatedUnconfirmed = false
     private val quarantine = QuarantineTracker()
     private var channelSub: ChannelManager.Subscription? = null
     private var launcherApps: LauncherApps? = null
     private var launcherCallback: LauncherApps.Callback? = null
     private var packageRefresh: Job? = null
+
+    // 以下字段只在主线程读写。
+    private var refreshQueued = false
+    private var queuedEnumerate = false
+    private var fullAppsEnumerated = false
+    private var pendingAppRefreshes = 0
+    private var inFlightApply: Set<String> = emptySet()
+    private var freezeSub: AutoCloseable? = null
+    private val projections = Mutex()
+    private var projectedActive: Set<String> = emptySet()
+    private var abandonedIntents: Set<String> = emptySet()
+    private val freezeEvents = Channel<FreezeProgressTracker.Event>(Channel.UNLIMITED)
 
     @Volatile
     private var latestSimulation: UiSimulation = UiSimulation.from(null)
@@ -177,10 +197,8 @@ internal class HeliumModel : ViewModel() {
                     "[HeliumModel] observe simActive=${activeSim.isActive} avail=${effective.availability} active=${effective.activeChannel} shizukuUid=${effective.shizukuUid} rootOk=${effective.rootAvailable} caps=${effective.capabilities?.methods}",
                 )
             }
-            mutableState.value = state.value.copy(
-                channel = effective,
-                channelPreference = module.settingsStore().channelPreference,
-            )
+            val preference = module.settingsStore().channelPreference
+            mutableState.update { it.withChannel(effective).copy(channelPreference = preference) }
             if (!prevReady && effective.isReady() && !activeSim.isActive) {
                 viewModelScope.launch {
                     val hasIntents = withContext(Dispatchers.IO) {
@@ -200,10 +218,8 @@ internal class HeliumModel : ViewModel() {
                 "[HeliumModel] initSub simActive=${latestSimulation.isActive} avail=${effectiveCurrent.availability} active=${effectiveCurrent.activeChannel} shizukuUid=${effectiveCurrent.shizukuUid} rootOk=${effectiveCurrent.rootAvailable}",
             )
         }
-        mutableState.value = state.value.copy(
-            channel = effectiveCurrent,
-            channelPreference = module.settingsStore().channelPreference,
-        )
+        val preference = module.settingsStore().channelPreference
+        mutableState.update { it.withChannel(effectiveCurrent).copy(channelPreference = preference) }
     }
 
     private fun ensureLauncherAppsObserved(context: Context) {
@@ -218,24 +234,33 @@ internal class HeliumModel : ViewModel() {
                 packageRefresh?.cancel()
                 packageRefresh = viewModelScope.launch {
                     delay(500L)
+                    // 本应用正在改动包状态时（如批量冻结）等它结束，避免中途重扫和对账。
+                    state.first { !it.refreezing && !it.saving && !it.switchBusy && it.thawingPkg == null }
                     val shouldReconcile = packagesChanged.any { state.value.managed[it]?.frozen == true }
                     packagesChanged.clear()
-                    refreshApps(application)
+                    if (fullAppsEnumerated) refreshApps(application, showIndicator = false)
+                    else refreshManagedApps(application)
                     if (shouldReconcile) refresh(application, latestSimulation, enumerate = false)
                 }
             }
 
-            override fun onPackageAdded(packageName: String, user: UserHandle) = schedule(user, packageName)
-            override fun onPackageRemoved(packageName: String, user: UserHandle) = schedule(user, packageName)
-            override fun onPackageChanged(packageName: String, user: UserHandle) = schedule(user, packageName)
+            // 暂停/恢复不改变图标，只有这些回调需要丢弃缓存。
+            private fun iconsChanged(user: UserHandle, vararg packages: String) {
+                if (user == Process.myUserHandle()) packages.forEach(AppIconCache::invalidate)
+                schedule(user, *packages)
+            }
+
+            override fun onPackageAdded(packageName: String, user: UserHandle) = iconsChanged(user, packageName)
+            override fun onPackageRemoved(packageName: String, user: UserHandle) = iconsChanged(user, packageName)
+            override fun onPackageChanged(packageName: String, user: UserHandle) = iconsChanged(user, packageName)
             override fun onPackagesSuspended(packages: Array<out String>, user: UserHandle) =
                 schedule(user, *packages)
             override fun onPackagesUnsuspended(packages: Array<out String>, user: UserHandle) =
                 schedule(user, *packages)
             override fun onPackagesAvailable(packages: Array<out String>, user: UserHandle, replacing: Boolean) =
-                schedule(user, *packages)
+                iconsChanged(user, *packages)
             override fun onPackagesUnavailable(packages: Array<out String>, user: UserHandle, replacing: Boolean) =
-                schedule(user, *packages)
+                iconsChanged(user, *packages)
         }
         runCatching {
             service.registerCallback(callback, Handler(Looper.getMainLooper()))
@@ -246,27 +271,55 @@ internal class HeliumModel : ViewModel() {
     }
 
     private fun enumerateApps(context: Context): List<AppEntry> =
-        AppEnumerator.enumerate(context).map { app ->
-            val icon = runCatching { context.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
-            AppEntry(app, icon)
-        }
+        AppEnumerator.enumerate(context).map { AppEntry(it, null) }
 
-    fun refreshApps(context: Context) {
+    private fun enumerateManaged(context: Context, packages: Set<String>): List<AppEntry> =
+        AppEnumerator.enumeratePackages(context, packages).map { AppEntry(it, null) }
+
+    /** @param showIndicator 后台包变化触发的重扫不显示顶部刷新指示。 */
+    fun refreshApps(context: Context, showIndicator: Boolean = true) {
         val application = context.applicationContext
+        if (showIndicator) {
+            pendingAppRefreshes++
+            mutableState.update { it.copy(refreshing = true) }
+        }
         viewModelScope.launch {
-            operations.withLock {
-                mutableState.update { it.copy(refreshing = true) }
-                try {
+            try {
+                operations.withLock {
                     val (apps, protected, protection) = withContext(Dispatchers.IO) {
-                        val apps = runCatching { enumerateApps(application) }.getOrDefault(state.value.apps)
+                        val apps = runCatching { enumerateApps(application) }.getOrNull()
                         val protected = AppEnumerator.protectedPackages(application)
                         val protection = ProtectedPackages.loadSnapshot(application, protected, false)
                         Triple(apps, protected, protection)
                     }
-                    mutableState.update { it.copy(apps = apps, protected = protected, protection = protection) }
-                } finally {
-                    mutableState.update { it.copy(refreshing = false) }
+                    if (apps != null) fullAppsEnumerated = true
+                    mutableState.update {
+                        it.copy(apps = apps ?: it.apps, protected = protected, protection = protection)
+                    }
                 }
+            } finally {
+                if (showIndicator) {
+                    pendingAppRefreshes--
+                    mutableState.update { it.copy(refreshing = pendingAppRefreshes > 0) }
+                }
+            }
+        }
+    }
+
+    /** 尚未做过全量枚举时，包变化只需重查受管应用。 */
+    private fun refreshManagedApps(context: Context) {
+        viewModelScope.launch {
+            operations.withLock {
+                val managed = state.value.managed.keys + state.value.hidden
+                val (apps, protected, protection) = withContext(Dispatchers.IO) {
+                    val protected = AppEnumerator.protectedPackages(context)
+                    Triple(
+                        enumerateManaged(context, managed),
+                        protected,
+                        ProtectedPackages.loadSnapshot(context, protected, false),
+                    )
+                }
+                mutableState.update { it.copy(apps = apps, protected = protected, protection = protection) }
             }
         }
     }
@@ -278,198 +331,412 @@ internal class HeliumModel : ViewModel() {
         launcherApps = null
         channelSub?.close()
         channelSub = null
+        freezeSub?.close()
+        freezeSub = null
+        freezeEvents.close()
         super.onCleared()
     }
+
+    private fun ensureFreezeObserved(module: ModuleApp) {
+        if (freezeSub != null) return
+        // 单一消费者按事件顺序投影：完成的应用立即刷新徽记，不等整批结束。
+        viewModelScope.launch {
+            for (event in freezeEvents) {
+                projections.withLock {
+                    val store = if (event.finishedPackage == null) null else withContext(Dispatchers.IO) {
+                        latestSimulation.overrideStoreSnapshot(module.managedStore().load())
+                    }
+                    projectedActive = event.activePackages
+                    if (store != null) {
+                        inFlightApply = HomeStateReducer.inFlightApplyPkgs(store, abandonedIntents)
+                    }
+                    mutableState.update { it.applyFreezeEvent(event, store, inFlightApply) }
+                }
+            }
+        }
+        freezeSub = module.freezeProgressTracker().observe { freezeEvents.trySend(it) }
+    }
+
+    fun onFrameworkChanged(context: Context, simulation: UiSimulation) {
+        if ((context.applicationContext as ModuleApp).service() != null) remoteUnavailable = false
+        refresh(context, simulation)
+    }
+
+    /** 回到前台：先做自动冻结的降级/服务检查，再刷新一次。 */
+    fun onForegroundResume(context: Context, simulation: UiSimulation) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { checkAutoFreezeService(context) }
+            refresh(context, simulation)
+        }
+    }
+
+    private fun checkAutoFreezeService(context: Context) {
+        val module = context.applicationContext as ModuleApp
+        val settings = module.settingsStore()
+        if (!settings.isAutoFreeze) return
+        val hasUsage = UsageEventsLeaveDetector.hasUsageStatsAccess(context)
+        val decision = LeavePolicy.resolve(
+            settings.autoFreezeTiming, hasUsage, Build.VERSION.SDK_INT, hasPostNotifications(context))
+        settings.isAutoFreezeDegraded = decision.degraded
+        if (PendingFreezeLedger(module.managedStore(), settings).list().isNotEmpty()) {
+            RefreezeService.tryStart(context, RefreezeService.buildEnsureIntent(context))
+        }
+    }
+
+    private fun hasPostNotifications(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
 
     fun refresh(context: Context, simulation: UiSimulation, enumerate: Boolean = false) {
         ensureChannelObserved(context, simulation)
         ensureLauncherAppsObserved(context)
+        val module = context.applicationContext as ModuleApp
+        ensureFreezeObserved(module)
+        // 合并排队中的请求：最多一个在执行、一个在等待。
+        queuedEnumerate = queuedEnumerate || enumerate
+        if (refreshQueued) return
+        refreshQueued = true
         viewModelScope.launch {
             operations.withLock {
-                val previous = state.value
-                mutableState.value = previous.copy(refreshing = enumerate && !previous.loading)
-                val updated = withContext(Dispatchers.IO) {
-                    val module = context.applicationContext as ModuleApp
+                val wantEnumerate = queuedEnumerate
+                val activeSimulation = latestSimulation
+                refreshQueued = false
+                queuedEnumerate = false
+                val coldStart = state.value.loading
+                if (coldStart) {
+                    // Root 探测在通道线程并行进行，首屏不等待，也不会先报"无通道"。
+                    module.channelManager().ensureInitialAutoRootProbe()
+                    loadHomeFast(context, activeSimulation)
+                }
+                reconcileInBackground(context, activeSimulation, wantEnumerate, coldStart)
+            }
+        }
+    }
+
+    private class HomeRead(
+        val apply: (HeliumState) -> HeliumState,
+        val service: XposedService?,
+        val config: ConfigStore.Snapshot,
+        val store: ManagedStore.Snapshot,
+        val storeIsReal: Boolean,
+        val view: ManagedView,
+        val added: List<AppEntry>,
+    )
+
+    /**
+     * 读取框架配置与存储并一次性提交。期间持有投影锁，进度事件不会插到读取和提交之间；
+     * 框架换代或存储有新写入则整体重读，绝不先提交旧快照。
+     */
+    private suspend fun publishHome(
+        context: Context,
+        simulation: UiSimulation,
+        enumerate: Boolean,
+        baseApps: () -> List<AppEntry>,
+        missingOf: (Set<String>, List<AppEntry>) -> Set<String>,
+        extra: (HeliumState) -> HeliumState,
+    ): HomeRead {
+        val module = context.applicationContext as ModuleApp
+        return projections.withLock {
+            val read = readStable({ module.serviceGeneration() to module.managedStore().currentVersion() }) {
+                // 新的 binder 到来后，之前保存时得出的"未连接"作废。
+                if (remoteUnavailable && module.serviceGeneration() != remoteUnavailableGeneration) {
+                    remoteUnavailable = false
+                }
+                val known = baseApps()
+                withContext(Dispatchers.IO) {
                     val service = module.service()
-                    val coord = OperationCoordinator(module.managedStore(), quarantine, System::currentTimeMillis)
-                    val storeVerBefore = coord.currentVersion()
-                    val snapshot = readConfig(context, service, simulation)
-                    var realStore = module.managedStore().load()
-                    val storeSnapshotPre = simulation.overrideStoreSnapshot(realStore)
-                    if (storeSnapshotPre === realStore && !realStore.isReadOnly &&
-                        coord.repairIconHiddenMirror(snapshot, storeVerBefore) > 0
-                    ) {
-                        realStore = module.managedStore().load()
-                    }
-                    val cm = module.channelManager()
-                    val realChannel = if (enumerate || cm.status().availability == com.hai.helium.exec.ChannelAvailability.UNKNOWN_PROBING) {
-                        runCatching { cm.probeNow(enumerate) }.getOrDefault(cm.status())
-                    } else {
-                        cm.ensureInitialAutoRootProbe()
-                        cm.status()
-                    }
-                    val channelStatus = simulation.overrideChannelStatus(realChannel)
-                    val settings = module.settingsStore()
-
-                    val shouldEnumerate = enumerate || previous.loading
-                    val applications = if (shouldEnumerate) {
-                        runCatching { enumerateApps(context) }.getOrDefault(previous.apps)
-                    } else previous.apps
-
-                    val protSet = if (shouldEnumerate) AppEnumerator.protectedPackages(context) else previous.protected
-                    val protSnap = ProtectedPackages.loadSnapshot(context, protSet, false)
-
-                    val stateReader = AppStateReader(context)
-                    if (storeSnapshotPre === realStore && !realStore.isReadOnly) {
-                        val lease = if (channelStatus.isReady()) {
-                            runCatching {
-                                cm.acquire(Operation.readState("android", UserResolver.OWNER_USER_ID), null, null)
-                            }.getOrNull()
-                        } else null
-                        val probeExec = if (lease != null && lease.acquired) lease.executor else null
-                        try {
-                            if (realStore.intents.isNotEmpty()) {
-                                runCatching { coord.reconcileOnStartup(stateReader, probeExec) }
-                                realStore = module.managedStore().load()
-                            }
-                            if (realStore.clearIntents.isNotEmpty()) {
-                                val cleaner = MissingEntryCleaner(
-                                    module.managedStore(),
-                                    IconCache.inFilesDir(context.filesDir),
-                                    ShortcutPublisher(context),
-                                )
-                                runCatching {
-                                    coord.reconcileClearIntents(
-                                        stateReader, probeExec, snapshot, cleaner, UserResolver.OWNER_USER_ID)
-                                }
-                                realStore = module.managedStore().load()
-                            }
-                            if (realStore.saveIntents.isNotEmpty()) {
-                                val tm = ShortcutTokenManager.from(context, module.managedStore())
-                                runCatching {
-                                    coord.reconcileSaveIntents(
-                                        snapshot,
-                                        OperationCoordinator.SaveRetirer { pkg, uid, ms ->
-                                            tm.retireToken(pkg, uid, ms)
-                                        },
-                                        UserResolver.OWNER_USER_ID,
-                                    )
-                                }
-                                realStore = module.managedStore().load()
-                            }
-                            val verBeforeReconcile = coord.currentVersion()
-                            if (coord.reconcileExternalThaw(
-                                    stateReader, probeExec, UserResolver.OWNER_USER_ID, verBeforeReconcile) > 0
-                            ) {
-                                realStore = module.managedStore().load()
-                            }
-                            if (settings.isAutoFreeze && !realStore.isReadOnly) {
-                                val store = module.managedStore()
-                                val added = runCatching {
-                                    PendingFreezeLedger(store, settings).registerExternallyThawed(
-                                        realStore.entries.values,
-                                        { pkg ->
-                                            stateReader.exists(pkg, UserResolver.OWNER_USER_ID, null) != PackageState.Exists.MISSING
-                                        },
-                                        System.currentTimeMillis(),
-                                    )
-                                }.getOrDefault(0)
-                                if (added > 0) {
-                                    realStore = store.load()
-                                    RefreezeService.tryStart(context, RefreezeService.buildEnsureIntent(context))
-                                }
-                            }
-                        } finally {
-                            lease?.close()
-                        }
-                    }
-                    val storeSnapshot = simulation.overrideStoreSnapshot(realStore)
-                    val candidatePkgs = LinkedHashSet<String>()
-                    candidatePkgs.addAll(snapshot.hidden.snapshot())
-                    candidatePkgs.addAll(storeSnapshot.entries.keys)
-                    val missingReal = LinkedHashSet<String>()
-                    for (pkg in candidatePkgs) {
-                        if (stateReader.exists(pkg, UserResolver.OWNER_USER_ID, null) == PackageState.Exists.MISSING) {
-                            missingReal.add(pkg)
-                        }
-                    }
-                    val missing = simulation.overrideMissingPackages(missingReal)
-                    val view = ManagedView.build(snapshot.hidden, storeSnapshot, missing)
-                    if (storeSnapshotPre === realStore && !realStore.isReadOnly) {
-                        val effectiveView = if (snapshot.synced && !snapshot.unconfirmed && !snapshot.degraded) {
-                            view
-                        } else null
-                        runCatching {
-                            ShortcutTokenManager.from(context, module.managedStore())
-                                .reconcileUnregisteredTokens(
-                                    effectiveView,
-                                    UserResolver.OWNER_USER_ID,
-                                    System.currentTimeMillis(),
-                                )
-                        }
-                    }
-                    val zones = HomeZones.partition(view)
-
-                    val mirrorHiddenEmpty = ConfigStore(context, null).load().hidden.isEmpty
-                    val shouldOnboard = simulation.forceOnboarding || OnboardingGate.shouldShow(
-                        settings.isOnboardingDone,
-                        storeSnapshot.state,
-                        mirrorHiddenEmpty,
-                        storeSnapshot.entries.isEmpty(),
-                    )
-                    if (!shouldOnboard && !settings.isOnboardingDone && !storeSnapshot.isReadOnly) {
-                        // 升级用户静默标记完成
-                        settings.isOnboardingDone = true
-                    }
-
-                    if (snapshot.synced || enumerate ||
-                        remoteUnavailable && runCatching {
+                    val config = readConfig(context, service, simulation)
+                    val real = module.managedStore().load()
+                    val store = simulation.overrideStoreSnapshot(real)
+                    val candidates = LinkedHashSet<String>()
+                    candidates.addAll(config.hidden.snapshot())
+                    candidates.addAll(store.entries.keys)
+                    // 首屏只含受管应用；新出现的受管包（如框架连上后读到的远端名单）需补充枚举。
+                    val present = known.mapTo(HashSet()) { it.packageName }
+                    val added = enumerateManaged(context, candidates - present)
+                    val missing = simulation.overrideMissingPackages(missingOf(candidates, known + added))
+                    val view = ManagedView.build(config.hidden, store, missing)
+                    if (config.synced || enumerate || remoteUnavailable && runCatching {
                             service?.getRemotePreferences(Config.PREFS_GROUP) != null
                         }.getOrDefault(false)
                     ) remoteUnavailable = false
-
-                    previous.copy(
-                        apps = applications,
-                        protected = protSet,
-                        protection = protSnap,
-                        hidden = view.effectiveHiddenSet().snapshot(),
-                        managed = view.allEntries(),
-                        zones = zones,
-                        missingEntries = view.missingEntries(),
-                        pendingCount = PendingFreeze.compute(view).size,
-                        unknownCount = HomeStateReducer.countUnknown(view),
-                        externallyThawedCount = HomeStateReducer.countExternallyThawed(view),
-                        cannotThawCount = HomeStateReducer.countCannotThaw(view, channelStatus),
-                        mismatchCount = view.activeEntries().count { it.methodMismatch(settings.freezeMethod) },
-                        activeSwitchJob = storeSnapshot.switchJobs.firstOrNull(),
-                        showOnboarding = shouldOnboard,
-                        storeReadOnly = storeSnapshot.isReadOnly,
-                        freezeMethod = settings.freezeMethod,
-                        defaultIconHidden = settings.isDefaultIconHidden,
-                        defaultFrozenUser = settings.isDefaultFrozenUser,
-                        defaultFrozenSystem = settings.isDefaultFrozenSystem,
-                        forceStopOnFreeze = settings.isForceStopOnFreeze,
-                        autoFreeze = settings.isAutoFreeze,
-                        autoFreezeTiming = settings.autoFreezeTiming,
-                        autoFreezeDegraded = settings.isAutoFreezeDegraded,
-                        hasUsageAccess = UsageEventsLeaveDetector.hasUsageStatsAccess(context),
-                        hasPostNotifications = Build.VERSION.SDK_INT < 33 ||
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                            PackageManager.PERMISSION_GRANTED,
-                        autoFreezeFailedCount = storeSnapshot.pending.count { PendingFreezeLedger.isOverdue(it) },
-                        pendingRecords = storeSnapshot.pending,
-                        framework = frameworkStatus(service, simulation),
-                        channel = channelStatus,
-                        channelPreference = settings.channelPreference,
-                        synced = snapshot.synced,
-                        unconfirmed = snapshot.unconfirmed || simulatedUnconfirmed,
-                        loading = false,
-                        refreshing = false,
+                    HomeRead(
+                        commonState(context, service, config, view, store, simulation),
+                        service, config, store, store === real, view, added,
                     )
                 }
-                mutableState.value = updated.copy(saving = state.value.saving)
+            }
+            inFlightApply = HomeStateReducer.inFlightApplyPkgs(read.store, abandonedIntents)
+            mutableState.update { current ->
+                val next = extra(read.apply(current))
+                val present = next.apps.mapTo(HashSet()) { it.packageName }
+                next.copy(
+                    apps = next.apps + read.added.filter { it.packageName !in present },
+                    framework = next.framework.guardAgainstStaleDisconnect(
+                        !remoteUnavailable && module.service() != null),
+                    freezingPkgs = projectedActive + inFlightApply,
+                )
+            }
+            read
+        }
+    }
+
+    /** 第一阶段：只读本地数据和受管应用，立即出首屏。 */
+    private suspend fun loadHomeFast(context: Context, simulation: UiSimulation) {
+        val module = context.applicationContext as ModuleApp
+        val (protSet, protection, pending) = withContext(Dispatchers.IO) {
+            val protSet = AppEnumerator.protectedPackages(context)
+            val real = module.managedStore().load()
+            Triple(
+                protSet,
+                ProtectedPackages.loadSnapshot(context, protSet, false),
+                simulation.overrideStoreSnapshot(real) === real && hasPendingIntents(real),
+            )
+        }
+        publishHome(
+            context, simulation,
+            enumerate = false,
+            baseApps = { emptyList() },
+            missingOf = { candidates, apps -> candidates - apps.mapTo(HashSet()) { it.packageName } },
+        ) { next ->
+            next.copy(
+                apps = emptyList(),
+                protected = protSet,
+                protection = protection,
+                reconciling = pending,
+                loading = false,
+            )
+        }
+        viewModelScope.launch {
+            AppIconCache.prefetch(
+                context.applicationContext,
+                state.value.apps.map { it.packageName },
+                AppIconCache.sizePx(),
+            )
+        }
+    }
+
+    private fun hasPendingIntents(store: ManagedStore.Snapshot): Boolean = !store.isReadOnly &&
+        (store.intents.isNotEmpty() || store.clearIntents.isNotEmpty() || store.saveIntents.isNotEmpty())
+
+    /** 配置、存储视图、设置和框架状态的公共部分；IO 读取在此完成，返回的函数在主线程应用。 */
+    private fun commonState(
+        context: Context,
+        service: XposedService?,
+        config: ConfigStore.Snapshot,
+        view: ManagedView,
+        store: ManagedStore.Snapshot,
+        simulation: UiSimulation,
+    ): (HeliumState) -> HeliumState {
+        val module = context.applicationContext as ModuleApp
+        val settings = module.settingsStore()
+        val cm = module.channelManager()
+        val method = settings.freezeMethod
+        val defaultIconHidden = settings.isDefaultIconHidden
+        val defaultFrozenUser = settings.isDefaultFrozenUser
+        val defaultFrozenSystem = settings.isDefaultFrozenSystem
+        val forceStop = settings.isForceStopOnFreeze
+        val autoFreeze = settings.isAutoFreeze
+        val timing = settings.autoFreezeTiming
+        val degraded = settings.isAutoFreezeDegraded
+        val preference = settings.channelPreference
+        val hasUsage = UsageEventsLeaveDetector.hasUsageStatsAccess(context)
+        val hasNotif = hasPostNotifications(context)
+        val framework = frameworkStatus(service, module.isFrameworkConnecting(), simulation)
+        return { current ->
+            val channel = simulation.overrideChannelStatus(cm.status())
+            val next = current.withStore(view, store, method, channel)
+            next.copy(
+                hidden = view.effectiveHiddenSet().snapshot(),
+                activeSwitchJob = store.switchJobs.firstOrNull(),
+                freezeMethod = method,
+                defaultIconHidden = defaultIconHidden,
+                defaultFrozenUser = defaultFrozenUser,
+                defaultFrozenSystem = defaultFrozenSystem,
+                forceStopOnFreeze = forceStop,
+                autoFreeze = autoFreeze,
+                autoFreezeTiming = timing,
+                autoFreezeDegraded = degraded,
+                hasUsageAccess = hasUsage,
+                hasPostNotifications = hasNotif,
+                framework = framework,
+                channel = channel,
+                channelPreference = preference,
+                synced = config.synced,
+                unconfirmed = config.unconfirmed || simulatedUnconfirmed,
+            )
+        }
+    }
+
+    /** 第二阶段：通道探测、意图对账、外部解冻、缺失检查等。 */
+    private suspend fun reconcileInBackground(
+        context: Context,
+        simulation: UiSimulation,
+        enumerate: Boolean,
+        coldStart: Boolean,
+    ) {
+        val module = context.applicationContext as ModuleApp
+        mutableState.update { it.copy(refreshing = pendingAppRefreshes > 0 || (enumerate && !coldStart)) }
+        try {
+            val needsReconcile = withContext(Dispatchers.IO) {
+                val real = module.managedStore().load()
+                simulation.overrideStoreSnapshot(real) === real && hasPendingIntents(real)
+            }
+            mutableState.update { it.copy(reconciling = needsReconcile) }
+            if (enumerate) AppIconCache.invalidateAll()
+            val previous = state.value
+            var abandoned: Set<String>? = null
+            val work = withContext(Dispatchers.IO) {
+                val service = module.service()
+                val coord = OperationCoordinator(module.managedStore(), quarantine, System::currentTimeMillis)
+                val storeVerBefore = coord.currentVersion()
+                val snapshot = readConfig(context, service, simulation)
+                var realStore = module.managedStore().load()
+                val storeSnapshotPre = simulation.overrideStoreSnapshot(realStore)
+                if (storeSnapshotPre === realStore && !realStore.isReadOnly &&
+                    coord.repairIconHiddenMirror(snapshot, storeVerBefore) > 0
+                ) {
+                    realStore = module.managedStore().load()
+                }
+                val cm = module.channelManager()
+                val realChannel = if (enumerate || cm.status().availability == ChannelAvailability.UNKNOWN_PROBING) {
+                    runCatching { cm.probeNow(enumerate) }.getOrDefault(cm.status())
+                } else {
+                    cm.ensureInitialAutoRootProbe()
+                    cm.status()
+                }
+                val channelStatus = simulation.overrideChannelStatus(realChannel)
+                val settings = module.settingsStore()
+
+                val fullApps = if (enumerate) runCatching { enumerateApps(context) }.getOrNull() else null
+                val protSet = if (enumerate) AppEnumerator.protectedPackages(context) else previous.protected
+                val protSnap = ProtectedPackages.loadSnapshot(context, protSet, false)
+
+                val stateReader = AppStateReader(context)
+                if (storeSnapshotPre === realStore && !realStore.isReadOnly) {
+                    val lease = if (channelStatus.isReady()) {
+                        runCatching {
+                            cm.acquire(Operation.readState("android", UserResolver.OWNER_USER_ID), null, null)
+                        }.getOrNull()
+                    } else null
+                    val probeExec = if (lease != null && lease.acquired) lease.executor else null
+                    try {
+                        if (realStore.intents.isNotEmpty()) {
+                            val failed = runCatching { coord.reconcileOnStartup(stateReader, probeExec) }.isFailure
+                            realStore = module.managedStore().load()
+                            abandoned = if (failed) realStore.intents.mapTo(HashSet()) { it.id } else emptySet()
+                        }
+                        if (realStore.clearIntents.isNotEmpty()) {
+                            val cleaner = MissingEntryCleaner(
+                                module.managedStore(),
+                                IconCache.inFilesDir(context.filesDir),
+                                ShortcutPublisher(context),
+                            )
+                            runCatching {
+                                coord.reconcileClearIntents(
+                                    stateReader, probeExec, snapshot, cleaner, UserResolver.OWNER_USER_ID)
+                            }
+                            realStore = module.managedStore().load()
+                        }
+                        if (realStore.saveIntents.isNotEmpty()) {
+                            val tm = ShortcutTokenManager.from(context, module.managedStore())
+                            runCatching {
+                                coord.reconcileSaveIntents(
+                                    snapshot,
+                                    OperationCoordinator.SaveRetirer { pkg, uid, ms ->
+                                        tm.retireToken(pkg, uid, ms)
+                                    },
+                                    UserResolver.OWNER_USER_ID,
+                                )
+                            }
+                            realStore = module.managedStore().load()
+                        }
+                        // 意图对账结束，恢复冻结区点击。
+                        withContext(Dispatchers.Main) { mutableState.update { it.copy(reconciling = false) } }
+                        val verBeforeReconcile = coord.currentVersion()
+                        if (coord.reconcileExternalThaw(
+                                stateReader, probeExec, UserResolver.OWNER_USER_ID, verBeforeReconcile) > 0
+                        ) {
+                            realStore = module.managedStore().load()
+                        }
+                        if (settings.isAutoFreeze && !realStore.isReadOnly) {
+                            val store = module.managedStore()
+                            val added = runCatching {
+                                PendingFreezeLedger(store, settings).registerExternallyThawed(
+                                    realStore.entries.values,
+                                    { pkg ->
+                                        stateReader.exists(pkg, UserResolver.OWNER_USER_ID, null) != PackageState.Exists.MISSING
+                                    },
+                                    System.currentTimeMillis(),
+                                )
+                            }.getOrDefault(0)
+                            if (added > 0) {
+                                realStore = store.load()
+                                RefreezeService.tryStart(context, RefreezeService.buildEnsureIntent(context))
+                            }
+                        }
+                    } finally {
+                        lease?.close()
+                    }
+                }
+                Triple(fullApps, protSet, protSnap)
+            }
+            abandoned?.let { abandonedIntents = it }
+            val (fullApps, protSet, protSnap) = work
+            val stateReader = AppStateReader(context)
+            val read = publishHome(
+                context, simulation,
+                enumerate = enumerate,
+                baseApps = { fullApps ?: state.value.apps },
+                missingOf = { candidates, _ ->
+                    candidates.filterTo(LinkedHashSet()) {
+                        stateReader.exists(it, UserResolver.OWNER_USER_ID, null) == PackageState.Exists.MISSING
+                    }
+                },
+            ) { next ->
+                if (fullApps != null) fullAppsEnumerated = true
+                next.copy(
+                    apps = fullApps ?: next.apps,
+                    protected = protSet,
+                    protection = protSnap,
+                    freezeFailedPkgs = if (enumerate) emptySet() else next.freezeFailedPkgs,
+                    loading = false,
+                    refreshing = pendingAppRefreshes > 0,
+                )
+            }
+            val shouldOnboard = withContext(Dispatchers.IO) { finishReconcile(context, simulation, read) }
+            mutableState.update { it.copy(showOnboarding = shouldOnboard) }
+        } finally {
+            mutableState.update { it.copy(reconciling = false, refreshing = pendingAppRefreshes > 0) }
+        }
+    }
+
+    /** 依赖已提交视图的收尾：回收未登记的快捷方式凭据、判断是否进入引导。 */
+    private fun finishReconcile(context: Context, simulation: UiSimulation, read: HomeRead): Boolean {
+        val module = context.applicationContext as ModuleApp
+        val settings = module.settingsStore()
+        val store = read.store
+        if (read.storeIsReal && !store.isReadOnly) {
+            val effectiveView = if (read.config.synced && !read.config.unconfirmed && !read.config.degraded) {
+                read.view
+            } else null
+            runCatching {
+                ShortcutTokenManager.from(context, module.managedStore())
+                    .reconcileUnregisteredTokens(effectiveView, UserResolver.OWNER_USER_ID, System.currentTimeMillis())
             }
         }
+        val mirrorHiddenEmpty = ConfigStore(context, null).load().hidden.isEmpty
+        val shouldOnboard = simulation.forceOnboarding || OnboardingGate.shouldShow(
+            settings.isOnboardingDone,
+            store.state,
+            mirrorHiddenEmpty,
+            store.entries.isEmpty(),
+        )
+        if (!shouldOnboard && !settings.isOnboardingDone && !store.isReadOnly) {
+            // 升级用户静默标记完成
+            settings.isOnboardingDone = true
+        }
+        return shouldOnboard
     }
 
     fun clearSimulationResult() {
@@ -691,22 +958,6 @@ internal class HeliumModel : ViewModel() {
         refresh(context, simulation, enumerate = false)
     }
 
-    fun reconcileAutoFreezeOnForeground(context: Context, simulation: UiSimulation) {
-        val module = context.applicationContext as ModuleApp
-        val settings = module.settingsStore()
-        if (!settings.isAutoFreeze) return
-        val hasUsage = UsageEventsLeaveDetector.hasUsageStatsAccess(context)
-        val hasNotif = Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        val decision = LeavePolicy.resolve(settings.autoFreezeTiming, hasUsage, Build.VERSION.SDK_INT, hasNotif)
-        settings.isAutoFreezeDegraded = decision.degraded
-        if (PendingFreezeLedger(module.managedStore(), settings).list().isNotEmpty()) {
-            RefreezeService.tryStart(context, RefreezeService.buildEnsureIntent(context))
-        }
-        refresh(context, simulation, enumerate = false)
-    }
-
     fun consumeOutcome(outcome: SaveOutcome) {
         mutableOutcome.compareAndSet(outcome, null)
     }
@@ -733,11 +984,12 @@ internal class HeliumModel : ViewModel() {
                         else LsposedIconHide(ConfigStore(context, service), service != null).save(HiddenSet(target))
                     if (simulated == ConfigStore.SaveStatus.UNKNOWN_STATE) simulatedUnconfirmed = true
                     remoteUnavailable = result.status == ConfigStore.SaveStatus.NOT_CONNECTED
+                    remoteUnavailableGeneration = (context.applicationContext as ModuleApp).serviceGeneration()
                     val after = if (result.isApplied) {
                         simulatedUnconfirmed = false
                         before.copy(
                             hidden = target,
-                            framework = frameworkStatus(service, simulation),
+                            framework = frameworkStatus(service, (context.applicationContext as ModuleApp).isFrameworkConnecting(), simulation),
                             synced = true,
                             unconfirmed = false,
                         )
@@ -745,7 +997,7 @@ internal class HeliumModel : ViewModel() {
                         val snapshot = readConfig(context, service, simulation)
                         before.copy(
                             hidden = snapshot.hidden.snapshot(),
-                            framework = frameworkStatus(service, simulation),
+                            framework = frameworkStatus(service, (context.applicationContext as ModuleApp).isFrameworkConnecting(), simulation),
                             synced = snapshot.synced,
                             unconfirmed = snapshot.unconfirmed || simulatedUnconfirmed,
                         )
@@ -762,7 +1014,11 @@ internal class HeliumModel : ViewModel() {
                         oldCount = before.apps.count { it.packageName in before.hidden && it.packageName != self },
                     )
                 } else null
-                mutableState.value = after.copy(saving = false)
+                mutableState.value = after.copy(
+                    saving = false,
+                    framework = after.framework.guardAgainstStaleDisconnect(
+                        !remoteUnavailable && (context.applicationContext as ModuleApp).service() != null),
+                )
                 mutableOutcome.value = SaveOutcome(result, restoration, liftOff)
             }
         }
@@ -879,7 +1135,10 @@ internal class HeliumModel : ViewModel() {
         consent: com.hai.helium.exec.ChannelManager.OneShotConsent? = null,
         onOutcome: (ThawAndOpen.Outcome) -> Unit,
     ) {
-        mutableState.value = state.value.copy(thawingPkg = entry.packageName)
+        mutableState.value = state.value.copy(
+            thawingPkg = entry.packageName,
+            freezeFailedPkgs = state.value.freezeFailedPkgs - entry.packageName,
+        )
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 val module = context.applicationContext as ModuleApp
@@ -889,21 +1148,8 @@ internal class HeliumModel : ViewModel() {
                 val thaw = ThawAndOpen(
                     engine,
                     reader,
-                    { pkg, _ ->
-                        state.value.apps.firstOrNull { it.packageName == pkg }?.app?.resolvedComponent()
-                    },
-                    { _, comp, _ ->
-                        val cn = ComponentName.unflattenFromString(comp) ?: return@ThawAndOpen false
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_MAIN)
-                                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                                    .setComponent(cn)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                            true
-                        }.getOrDefault(false)
-                    },
+                    { pkg, _ -> AppLauncher.resolve(context, pkg) },
+                    { _, comp, _ -> AppLauncher.start(context, comp) },
                     System::currentTimeMillis,
                     Thread::sleep,
                 )
@@ -962,7 +1208,9 @@ internal class HeliumModel : ViewModel() {
         context: Context,
         entry: AppEntry,
     ): ShortcutPublisher.PinResult {
-        return ShortcutPublisher(context).requestPin(entry.packageName, entry.app.label, entry.icon)
+        val icon = entry.icon
+            ?: runCatching { context.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+        return ShortcutPublisher(context).requestPin(entry.packageName, entry.app.label, icon)
     }
 
     fun forceStopApp(
@@ -1000,35 +1248,43 @@ internal class HeliumModel : ViewModel() {
         simulation: UiSimulation,
         onDone: (RefreezeAll.BatchOutcome) -> Unit,
     ) {
-        if (simulation.isActive || state.value.refreezing) return
+        if (simulation.isActive || state.value.refreezing || state.value.reconciling) return
+        ensureFreezeObserved(context.applicationContext as ModuleApp)
         mutableState.value = state.value.copy(refreezing = true)
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                val module = context.applicationContext as ModuleApp
-                val coord = OperationCoordinator(module.managedStore(), quarantine, System::currentTimeMillis)
-                val reader = AppStateReader(context)
-                val engine = FreezeEngine(coord, reader, quarantine, System::currentTimeMillis)
-                val refreeze = RefreezeAll(engine)
-                val view = ManagedView.build(
-                    HiddenSet(state.value.hidden),
-                    module.managedStore().load(),
-                    state.value.missingEntries.map { it.packageName }.toSet(),
-                )
-                val lease = module.channelManager().acquire(Operation.probeId(), null, null)
-                val exec = if (lease.acquired) lease.executor else null
-                try {
-                    refreeze.execute(
-                        view, UserResolver.OWNER_USER_ID,
-                        state.value.freezeMethod, state.value.forceStopOnFreeze,
-                        state.value.protection, exec,
-                    )
-                } finally {
-                    lease.close()
-                }
-            }
-            mutableState.value = state.value.copy(refreezing = false)
-            refresh(context, simulation, enumerate = false)
-            onDone(outcome)
+            guardedBatch(
+                run = {
+                    withContext(Dispatchers.IO) {
+                        val module = context.applicationContext as ModuleApp
+                        val coord = OperationCoordinator(module.managedStore(), quarantine, System::currentTimeMillis)
+                        val reader = AppStateReader(context)
+                        val engine = FreezeEngine(coord, reader, quarantine, System::currentTimeMillis)
+                        val refreeze = RefreezeAll(engine)
+                        val view = ManagedView.build(
+                            HiddenSet(state.value.hidden),
+                            module.managedStore().load(),
+                            state.value.missingEntries.map { it.packageName }.toSet(),
+                        )
+                        val lease = module.channelManager().acquire(Operation.probeId(), null, null)
+                        refreezeWithLease(
+                            module.freezeProgressTracker(),
+                            RefreezeLease(if (lease.acquired) lease.executor else null) { lease.close() },
+                        ) { executor, progress ->
+                            refreeze.execute(
+                                view, UserResolver.OWNER_USER_ID,
+                                state.value.freezeMethod, state.value.forceStopOnFreeze,
+                                state.value.protection, executor, progress,
+                            )
+                        }
+                    }
+                },
+                onError = { android.util.Log.w("Helium", "一键冻结异常", it) },
+                reset = { mutableState.update { it.copy(refreezing = false) } },
+                finish = { outcome ->
+                    refresh(context, simulation, enumerate = false)
+                    onDone(outcome)
+                },
+            )
         }
     }
 
@@ -1062,9 +1318,15 @@ internal class HeliumModel : ViewModel() {
         return ConfigStore.Snapshot(snapshot.hidden, true, false, false)
     }
 
-    private fun frameworkStatus(service: XposedService?, simulation: UiSimulation): FrameworkStatus {
+    private fun frameworkStatus(
+        service: XposedService?,
+        connecting: Boolean,
+        simulation: UiSimulation,
+    ): FrameworkStatus {
         if (remoteUnavailable) return FrameworkStatus()
-        if (service == null && !simulation.connected) return FrameworkStatus()
+        if (service == null && !simulation.connected) {
+            return FrameworkStatus(connecting = connecting && !simulation.readFailure && !simulation.noInjection)
+        }
         val targets = if (simulation.noInjection) emptyList() else runCatching {
             service?.runningTargets
         }.getOrNull()

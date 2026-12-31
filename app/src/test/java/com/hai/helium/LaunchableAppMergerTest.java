@@ -1,6 +1,7 @@
 package com.hai.helium;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 import org.junit.Test;
 
@@ -65,6 +66,36 @@ public class LaunchableAppMergerTest {
         assertEquals(List.of("com.example"), packages(apps));
         assertEquals(List.of("com.example/Main"), apps.get(0).components);
         assertEquals("Example", apps.get(0).label);
+    }
+
+    @Test
+    public void selectsEnabledAliasEvenWhenDisabledAliasSortsFirst() {
+        var apps = LaunchableAppMerger.merge(
+                List.of(new LaunchableAppMerger.Entry("com.example", "AOldAlias", "Example", false),
+                        new LaunchableAppMerger.Entry("com.example", "ZCurrentAlias", null, false)),
+                List.of(entry("com.example", "ZCurrentAlias", null)));
+        assertEquals(List.of("com.example/ZCurrentAlias"), apps.get(0).components);
+        assertEquals("com.example/ZCurrentAlias",
+                LaunchEntryResolver.choose(apps.get(0).components, null));
+    }
+
+    @Test
+    public void retainsUnavailablePackagesForManagementWithoutAStartupCandidate() {
+        var apps = LaunchableAppMerger.merge(
+                List.of(new LaunchableAppMerger.Entry("com.frozen", "Main", "Frozen", false)),
+                List.of(entry("com.frozen", "android.app.AppDetailsActivity", "Synthetic")));
+        assertEquals(List.of("com.frozen"), packages(apps));
+        assertEquals("Frozen", apps.get(0).label);
+        assertNull(LaunchEntryResolver.choose(apps.get(0).components, null));
+    }
+
+    @Test
+    public void usesEnabledPmAliasWhenLauncherAppsIsUnavailable() {
+        var apps = LaunchableAppMerger.merge(
+                List.of(new LaunchableAppMerger.Entry("com.example", "AOldAlias", "Example", false),
+                        entry("com.example", "ZCurrentAlias", null)), null);
+        assertEquals("com.example/ZCurrentAlias",
+                LaunchEntryResolver.choose(apps.get(0).components, null));
     }
 
     private static LaunchableAppMerger.Entry entry(String pkg, String activity, String label) {

@@ -6,6 +6,7 @@
     <string name="status_config_label">隐藏设置</string>
     <string name="status_inject_label">过滤进程</string>
     <string name="value_disconnected">未连接</string>
+    <string name="value_connecting">正在连接框架…</string>
     <string name="value_unknown">未知</string>
     <string name="framework_detail">已连接 · %1$s · API %2$d</string>
     <string name="scope_granted">%1$s · 已授权</string>
@@ -378,6 +379,8 @@
     <string name="save_blocked_simulation">调试模拟中，不执行保存</string>
     <string name="badge_externally_thawed">已被外部解冻</string>
     <string name="badge_will_refreeze">将重新冻结</string>
+    <string name="badge_freezing_desc">正在冻结</string>
+    <string name="badge_freeze_failed_desc">冻结失败</string>
     <string name="action_refreeze">重新冻结</string>
     <string name="action_undo_refreeze">撤销</string>
     <string name="refreeze_no_channel">无可用特权通道</string>

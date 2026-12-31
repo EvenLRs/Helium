@@ -3,8 +3,10 @@ package com.hai.helium;
 import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
+import com.hai.helium.action.FreezeProgressTracker;
 import com.hai.helium.exec.ChannelManager;
 import com.hai.helium.managed.ManagedStore;
 import com.hai.helium.managed.SettingsStore;
@@ -34,10 +36,19 @@ public class ModuleApp extends Application {
     private final List<FrameworkListener> listeners = new CopyOnWriteArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    private volatile XposedService service;
     private volatile SettingsStore settingsStore;
     private volatile ManagedStore managedStore;
     private volatile ChannelManager channelManager;
+    private final FrameworkServiceHolder<XposedService> framework =
+            new FrameworkServiceHolder<>(SystemClock::elapsedRealtime);
+    private final FreezeProgressTracker freezeProgressTracker = new FreezeProgressTracker();
+
+    private final Runnable graceTimeoutTask = () -> {
+        framework.onGraceExpired();
+        if (framework.service() == null) {
+            notifyChanged();
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -50,27 +61,45 @@ public class ModuleApp extends Application {
             XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
                 @Override
                 public void onServiceBind(XposedService boundService) {
-                    service = boundService;
+                    framework.onBind(boundService);
+                    mainHandler.removeCallbacks(graceTimeoutTask);
                     notifyChanged();
                 }
 
                 @Override
                 public void onServiceDied(XposedService deadService) {
-                    if (service == deadService) {
-                        service = null;
+                    // 已被替换的旧服务死亡不影响当前连接。
+                    if (framework.onDied(deadService)) {
+                        mainHandler.removeCallbacks(graceTimeoutTask);
+                        notifyChanged();
                     }
-                    notifyChanged();
                 }
             });
+            mainHandler.postDelayed(graceTimeoutTask, FrameworkConnectionTracker.DEFAULT_GRACE_WINDOW_MS);
         } catch (Throwable failure) {
             // 没有框架（例如普通安装、模拟器）时不得崩溃，界面会显示"未连接"。
             Log.w(TAG, "注册框架服务监听失败: " + failure);
+            framework.onGraceExpired();
         }
     }
 
     /** 当前框架服务；未连接时为 null。 */
     public XposedService service() {
-        return service;
+        return framework.service();
+    }
+
+    /** 服务每次绑定或当前服务死亡时递增。 */
+    public long serviceGeneration() {
+        return framework.generation();
+    }
+
+    /** 冷启动宽限期内且尚未连接。 */
+    public boolean isFrameworkConnecting() {
+        return framework.isConnecting(SystemClock.elapsedRealtime());
+    }
+
+    public FreezeProgressTracker freezeProgressTracker() {
+        return freezeProgressTracker;
     }
 
     public SettingsStore settingsStore() {

@@ -5,15 +5,15 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 可启动应用模型：包名 + <b>明确 component</b>。
+ * 带桌面入口的应用和最近一次枚举时可用的启动组件。
  *
- * <p>隐藏与启动都以"包 + 明确 component"为单位，避免依赖桌面图标存在。
+ * <p>冻结中的应用可以没有可用组件，解冻后应重新查询。
  */
 public final class LaunchableApp {
 
     public final String packageName;
     public final String label;
-    /** CATEGORY_LAUNCHER 入口的组件名列表。 */
+    /** 最近一次枚举时可用的 CATEGORY_LAUNCHER 组件名列表。 */
     public final List<String> launcherComponents;
     /** 兜底入口组件名，可为 null。 */
     public final String fallbackComponent;

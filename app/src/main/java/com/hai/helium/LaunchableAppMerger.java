@@ -15,11 +15,17 @@ final class LaunchableAppMerger {
         final String pkg;
         final String activityName;
         final String label;
+        final boolean available;
 
         Entry(String pkg, String activityName, String label) {
+            this(pkg, activityName, label, true);
+        }
+
+        Entry(String pkg, String activityName, String label, boolean available) {
             this.pkg = pkg;
             this.activityName = activityName;
             this.label = label;
+            this.available = available;
         }
     }
 
@@ -59,15 +65,20 @@ final class LaunchableAppMerger {
             return;
         }
         for (Entry entry : entries) {
-            if (entry == null || entry.pkg == null || entry.activityName == null
-                    || SYNTHETIC_APP_DETAILS.equals(entry.activityName)) {
+            if (entry == null || entry.pkg == null || !isRealActivity(entry.activityName)) {
                 continue;
             }
             PackageActivities activities = byPackage.computeIfAbsent(entry.pkg, pkg -> new PackageActivities());
-            activities.components.add(entry.pkg + "/" + entry.activityName);
+            if (entry.available) {
+                activities.components.add(entry.pkg + "/" + entry.activityName);
+            }
             if (activities.label == null && entry.label != null && !entry.label.trim().isEmpty()) {
                 activities.label = entry.label;
             }
         }
+    }
+
+    static boolean isRealActivity(String activityName) {
+        return activityName != null && !SYNTHETIC_APP_DETAILS.equals(activityName);
     }
 }

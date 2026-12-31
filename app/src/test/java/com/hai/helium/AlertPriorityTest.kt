@@ -52,4 +52,29 @@ class AlertPriorityTest {
             it.name == "scanExternalFrozen" || it.name == "importExternalFrozen"
         })
     }
+
+    private fun alert(
+        connecting: Boolean,
+        unconfirmed: Boolean = false,
+        unknownCount: Int = 0,
+        cannotThawCount: Int = 0,
+        methodUnavailable: Boolean = false,
+        autoFreezeFailedCount: Int = 0,
+    ) = HomeStateReducer.selectHighestAlert(
+        loading = false, unconfirmed = unconfirmed, unknownCount = unknownCount,
+        cannotThawCount = cannotThawCount, methodUnavailable = methodUnavailable,
+        frameworkConnected = false, synced = false, systemScopeMissing = false, injectedEmpty = true,
+        autoFreezeFailedCount = autoFreezeFailedCount, frameworkConnecting = connecting,
+    )
+
+    @Test
+    fun connectingSuppressesOnlyConnectionDerivedAlerts() {
+        assertNull(alert(connecting = true))
+        assertEquals(HomeAlert.UNCONFIRMED, alert(connecting = true, unconfirmed = true))
+        assertEquals(HomeAlert.APP_STATE_UNKNOWN, alert(connecting = true, unknownCount = 1))
+        assertEquals(HomeAlert.CANNOT_THAW, alert(connecting = true, cannotThawCount = 1))
+        assertEquals(HomeAlert.METHOD_UNAVAILABLE, alert(connecting = true, methodUnavailable = true))
+        assertEquals(HomeAlert.AUTO_FREEZE_FAILED, alert(connecting = true, autoFreezeFailedCount = 1))
+        assertEquals(HomeAlert.DISCONNECTED, alert(connecting = false))
+    }
 }
