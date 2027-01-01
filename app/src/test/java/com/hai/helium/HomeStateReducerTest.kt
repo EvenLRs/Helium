@@ -85,6 +85,13 @@ class HomeStateReducerTest {
 
         val mismatch = ManagedEntry.builder("com.b").frozen(true).frozenBy(FreezeMethod.SUSPEND).build()
         assertEquals(CellBadge.MISMATCH, HomeStateReducer.selectCellBadge(mismatch, FreezeMethod.DISABLE, null, true))
+        assertEquals(
+            CellBadge.THAWING,
+            HomeStateReducer.selectCellBadge(
+                mismatch, FreezeMethod.DISABLE, thawingPkg = null, channelReady = true,
+                thawingPkgs = setOf("com.b"),
+            ),
+        )
     }
 
     @Test

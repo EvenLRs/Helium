@@ -406,4 +406,45 @@
         <item quantity="one">Will clear %1$d missing app:</item>
         <item quantity="other">Will clear %1$d missing apps:</item>
     </plurals>
+
+    <!-- v1.2.0 Batch thaw & Thaw all -->
+    <string name="long_press_batch_thaw">Batch thaw</string>
+    <string name="menu_thaw_all">Thaw all</string>
+    <string name="thaw_disabled_busy">Another operation is in progress</string>
+    <string name="thaw_disabled_read_only">Configuration is read-only</string>
+    <string name="thaw_disabled_no_frozen">No frozen apps</string>
+    <string name="thaw_disabled_all_thawed">All frozen apps are already thawed</string>
+    <string name="thaw_disabled_restricted">No apps can be thawed on current channel</string>
+    <string name="batch_thaw_selected_count">%1$d selected</string>
+    <string name="batch_thaw_select_all">Select all</string>
+    <string name="batch_thaw_deselect_all">Clear selection</string>
+    <string name="batch_thaw_confirm_action">Thaw selected (%1$d)</string>
+    <string name="batch_thaw_exit_desc">Exit multi-select</string>
+    <string name="batch_thaw_reason_already_thawed">Already thawed</string>
+    <string name="batch_thaw_reason_externally_thawed">Externally thawed</string>
+    <string name="batch_thaw_reason_state_unknown">State unconfirmed</string>
+    <string name="batch_thaw_reason_in_flight">Operation in progress</string>
+    <string name="batch_thaw_reason_channel_unsupported">Unsupported on current channel</string>
+    <string name="batch_thaw_reason_channel_unavailable">Privileged channel unavailable</string>
+    <string name="batch_thaw_reason_missing">App uninstalled</string>
+    <string name="batch_thaw_reason_failed">Thaw failed</string>
+    <string name="batch_thaw_reason_timeout">Operation timed out</string>
+    <string name="batch_thaw_reason_channel_lost">Privileged channel disconnected</string>
+    <string name="batch_thaw_reason_read_only">Configuration is read-only</string>
+    <string name="thaw_all_confirm_title">Thaw all frozen apps?</string>
+    <string name="thaw_all_confirm_body">Temporarily thaw %1$d frozen apps without launching them. They will remain in the frozen zone.</string>
+    <string name="thaw_all_confirm_body_with_skipped">Temporarily thaw %1$d frozen apps without launching them. %2$d apps will be skipped because the current channel cannot thaw them or their state is unconfirmed.</string>
+    <string name="thaw_all_confirm_action">Thaw all</string>
+    <string name="batch_thaw_done_success">Thawed %1$d apps</string>
+    <string name="batch_thaw_done_already_thawed">Selected apps are already thawed</string>
+    <string name="batch_thaw_done_partial">Thawed %1$d apps, %2$d not thawed</string>
+    <string name="batch_thaw_done_none_succeeded">Could not thaw %1$d apps</string>
+    <string name="batch_thaw_done_error">Batch thaw could not be completed. Check app states and try again.</string>
+    <string name="batch_thaw_done_enroll_warning">Thawed %1$d apps, but %2$d could not be added to the auto-freeze queue</string>
+    <string name="batch_thaw_reason_enroll_failed">Thawed, but could not be added to the auto-freeze queue</string>
+    <string name="batch_thaw_view_details">View details</string>
+    <string name="batch_thaw_details_title">Batch thaw results</string>
+    <string name="batch_thaw_details_summary">Succeeded: %1$d · Not thawed: %2$d</string>
+    <string name="batch_thaw_go_settings">Open Settings</string>
+    <string name="badge_thawing_desc">Thawing</string>
 </resources>

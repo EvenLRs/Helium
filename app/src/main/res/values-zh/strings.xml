@@ -404,4 +404,45 @@
     <plurals name="save_group_clear_missing">
         <item quantity="other">将清除 %1$d 个已不存在的应用：</item>
     </plurals>
+
+    <!-- v1.2.0 Batch thaw & Thaw all -->
+    <string name="long_press_batch_thaw">批量解冻</string>
+    <string name="menu_thaw_all">全部解冻</string>
+    <string name="thaw_disabled_busy">有操作正在进行</string>
+    <string name="thaw_disabled_read_only">配置处于只读保护模式</string>
+    <string name="thaw_disabled_no_frozen">冻结区暂无应用</string>
+    <string name="thaw_disabled_all_thawed">全部应用均已解冻</string>
+    <string name="thaw_disabled_restricted">当前通道暂无可解冻应用</string>
+    <string name="batch_thaw_selected_count">已选 %1$d 项</string>
+    <string name="batch_thaw_select_all">全选</string>
+    <string name="batch_thaw_deselect_all">取消全选</string>
+    <string name="batch_thaw_confirm_action">解冻所选 (%1$d)</string>
+    <string name="batch_thaw_exit_desc">退出多选模式</string>
+    <string name="batch_thaw_reason_already_thawed">已解冻</string>
+    <string name="batch_thaw_reason_externally_thawed">已被外部解冻</string>
+    <string name="batch_thaw_reason_state_unknown">状态未确认</string>
+    <string name="batch_thaw_reason_in_flight">有未完成操作</string>
+    <string name="batch_thaw_reason_channel_unsupported">当前通道不支持解冻</string>
+    <string name="batch_thaw_reason_channel_unavailable">无可用特权通道</string>
+    <string name="batch_thaw_reason_missing">应用已卸载</string>
+    <string name="batch_thaw_reason_failed">解冻失败</string>
+    <string name="batch_thaw_reason_timeout">执行超时</string>
+    <string name="batch_thaw_reason_channel_lost">特权通道已断开</string>
+    <string name="batch_thaw_reason_read_only">配置处于只读保护模式</string>
+    <string name="thaw_all_confirm_title">确认全部解冻？</string>
+    <string name="thaw_all_confirm_body">将临时解冻 %1$d 个冻结区应用，不会自动启动它们；解冻后仍保留在冻结区。</string>
+    <string name="thaw_all_confirm_body_with_skipped">将临时解冻 %1$d 个冻结区应用（不自动启动）；另有 %2$d 个因当前通道不支持或状态未确认将被跳过。</string>
+    <string name="thaw_all_confirm_action">全部解冻</string>
+    <string name="batch_thaw_done_success">已解冻 %1$d 个应用</string>
+    <string name="batch_thaw_done_already_thawed">所选应用均已处于解冻状态</string>
+    <string name="batch_thaw_done_partial">已解冻 %1$d 个，%2$d 个未解冻</string>
+    <string name="batch_thaw_done_none_succeeded">未能解冻 %1$d 个应用</string>
+    <string name="batch_thaw_done_error">批量解冻未能完成，请检查应用状态后重试</string>
+    <string name="batch_thaw_done_enroll_warning">已解冻 %1$d 个应用，但有 %2$d 个未能加入自动冻结队列</string>
+    <string name="batch_thaw_reason_enroll_failed">已解冻，但未能加入自动冻结队列</string>
+    <string name="batch_thaw_view_details">查看详情</string>
+    <string name="batch_thaw_details_title">批量解冻结果</string>
+    <string name="batch_thaw_details_summary">成功 %1$d 个 · 未解冻 %2$d 个</string>
+    <string name="batch_thaw_go_settings">前往设置</string>
+    <string name="badge_thawing_desc">正在解冻</string>
 </resources>

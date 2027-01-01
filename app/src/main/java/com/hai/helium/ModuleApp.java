@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import com.hai.helium.action.FreezeProgressTracker;
+import com.hai.helium.action.ThawProgressTracker;
 import com.hai.helium.exec.ChannelManager;
 import com.hai.helium.managed.ManagedStore;
 import com.hai.helium.managed.SettingsStore;
@@ -42,6 +43,7 @@ public class ModuleApp extends Application {
     private final FrameworkServiceHolder<XposedService> framework =
             new FrameworkServiceHolder<>(SystemClock::elapsedRealtime);
     private final FreezeProgressTracker freezeProgressTracker = new FreezeProgressTracker();
+    private final ThawProgressTracker thawProgressTracker = new ThawProgressTracker();
 
     private final Runnable graceTimeoutTask = () -> {
         framework.onGraceExpired();
@@ -100,6 +102,10 @@ public class ModuleApp extends Application {
 
     public FreezeProgressTracker freezeProgressTracker() {
         return freezeProgressTracker;
+    }
+
+    public ThawProgressTracker thawProgressTracker() {
+        return thawProgressTracker;
     }
 
     public SettingsStore settingsStore() {

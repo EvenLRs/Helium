@@ -87,8 +87,9 @@ internal object HomeStateReducer {
         autoFreeze: Boolean = false,
         freezingPkgs: Set<String> = emptySet(),
         freezeFailedPkgs: Set<String> = emptySet(),
+        thawingPkgs: Set<String> = emptySet(),
     ): CellBadge {
-        if (entry.packageName == thawingPkg) return CellBadge.THAWING
+        if (entry.packageName == thawingPkg || entry.packageName in thawingPkgs) return CellBadge.THAWING
         if (!entry.frozen) return CellBadge.NONE
         return when {
             entry.packageName in freezingPkgs -> CellBadge.FREEZING
